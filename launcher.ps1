@@ -177,8 +177,11 @@ $panel.Children.Add($rowEngine) | Out-Null
 $cmbEngine = New-Object System.Windows.Controls.ComboBox
 $cmbEngine.Width = 180
 $cmbEngine.Margin = '0,0,8,8'
-foreach ($e in @('ScarlettPort', 'cool_fox')) { $cmbEngine.Items.Add($e) | Out-Null }
-$cmbEngine.SelectedItem = $script:cfg.engine
+# 只列出有 exe 的引擎（便携包里没有的就是没有，下拉框也不该出现）
+$script:engines = @(@('ScarlettPort', 'cool_fox') | Where-Object { $null -ne (Get-EngineExe $_) })
+if ($script:engines.Count -eq 0) { $script:engines = @('ScarlettPort') }
+foreach ($e in $script:engines) { $cmbEngine.Items.Add($e) | Out-Null }
+if ($script:engines -contains $script:cfg.engine) { $cmbEngine.SelectedItem = $script:cfg.engine } else { $cmbEngine.SelectedItem = $script:engines[0] }
 $rowEngine.Children.Add($cmbEngine) | Out-Null
 
 $txtEngine = New-Object System.Windows.Controls.TextBox
