@@ -188,8 +188,13 @@ Add-Text '预设' 12 '#c8c8cc' | Out-Null
 $lstPresets = New-Object System.Windows.Controls.ListBox
 $lstPresets.Height = 100
 $lstPresets.Margin = '0,0,0,8'
-foreach ($p in $script:presets) { $lstPresets.Items.Add($p.name) | Out-Null }
-$lstPresets.SelectedIndex = [int]$script:cfg.preset
+# 只列出引擎确实存在的预设，缺引擎的不显示（精简包里没有 cool_fox）
+$script:shown = @($script:presets | Where-Object { Get-EngineExe $_.engine })
+if ($script:shown.Count -eq 0) { $script:shown = $script:presets }
+foreach ($p in $script:shown) { $lstPresets.Items.Add($p.name) | Out-Null }
+$idx = [int]$script:cfg.preset
+if ($idx -lt 0 -or $idx -ge $script:shown.Count) { $idx = 0 }
+$lstPresets.SelectedIndex = $idx
 $panel.Children.Add($lstPresets) | Out-Null
 
 $lblNote = Add-Text '' 11 '#9aa0a6'
@@ -237,7 +242,7 @@ function Refresh-EngineBox {
 
 function Update-Note {
     $i = $lstPresets.SelectedIndex
-    if ($i -ge 0 -and $i -lt $script:presets.Count) { $lblNote.Text = $script:presets[$i].note }
+    if ($i -ge 0 -and $i -lt $script:shown.Count) { $lblNote.Text = $script:shown[$i].note }
 }
 
 function Update-Status {
@@ -343,7 +348,7 @@ $btnPlay.Add_Click({
         $engine = $cmbEngine.SelectedItem
         $exe = Get-EngineExe $engine
         if ($lstPresets.SelectedIndex -lt 0) { Show-Error '请先选择一个预设。'; return }
-        $preset = $script:presets[$lstPresets.SelectedIndex]
+        $preset = $script:shown[$lstPresets.SelectedIndex]
         if (-not $game -or -not (Test-Path $game)) { Show-Error '请先选择游戏目录。'; return }
         if (-not $exe) { Show-Error '没有找到引擎可执行文件，请用「浏览…」指定。'; return }
         $gameExe = Find-GameExe $game
