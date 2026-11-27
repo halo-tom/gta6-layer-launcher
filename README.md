@@ -68,9 +68,8 @@ engines\coolfox\victory.exe         cool_fox 运行时
 |---|---|---|---|---|
 | **清晰 4K** | ScarlettPort | series-x | 1080p，由标题升到 4K | **15.8 fps / 63 ms** |
 | **流畅 1080p** | ScarlettPort | series-s | 720p，升到 1080p | **20.4 fps / 49 ms**（248 个世界样本） |
-| **旧引擎** | cool_fox | series-s | 720p | **9.1 fps / 110 ms** |
 
-> 启动器只会列出**引擎确实存在**的预设：精简包（只带 ScarlettPort）里看不到「旧引擎」那一档。
+> **旧引擎（cool_fox，9.1 fps）** 只在同时带 cool_fox 的完整包里出现。精简包只有一个引擎，所以只有上面两档——启动器只列出**包内确实存在**的引擎，不会用别的路径凑数。
 
 配 NVIDIA 插帧后的观感：清晰 4K ≈ 31 帧呈现，流畅 1080p ≈ 40 帧呈现。
 

@@ -8,6 +8,7 @@ Add-Type -AssemblyName WindowsBase
 Add-Type -AssemblyName System.Windows.Forms
 
 $script:here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$script:portable = Test-Path (Join-Path $script:here 'engines')
 $script:cfgDir = Join-Path $env:APPDATA 'GTA6LayerLauncher'
 $script:cfgPath = Join-Path $script:cfgDir 'config.json'
 
@@ -107,6 +108,13 @@ function Find-GameExe([string]$folder) {
 
 function Get-EngineExe([string]$engine) {
     $path = $script:cfg.engines.$engine
+    # 便携包（旁边有 engines 目录）只认包内的引擎，避免用配置里的外部路径把已删掉的引擎又列出来
+    if ($script:portable) {
+        if ($path -and (Test-Path $path) -and ($path.StartsWith($script:here, 'OrdinalIgnoreCase'))) { return $path }
+        $local = Find-LocalEngine $engine
+        if ($local) { return $local }
+        return $null
+    }
     if ($path -and (Test-Path $path)) { return $path }
     $local = Find-LocalEngine $engine
     if ($local) { return $local }
@@ -232,12 +240,7 @@ $txtStatus.Margin = '0,8,0,0'
 # ------------------------------------------------------------ 交互
 
 function Refresh-EngineBox {
-    $exe = $script:cfg.engines.$cmbEngine.SelectedItem
-    if (-not $exe -or -not (Test-Path $exe)) {
-        $local = Find-LocalEngine $cmbEngine.SelectedItem
-        if ($local) { $exe = $local }
-    }
-    $txtEngine.Text = $exe
+    $txtEngine.Text = (Get-EngineExe $cmbEngine.SelectedItem)
 }
 
 function Update-Note {
