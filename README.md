@@ -93,7 +93,34 @@ engines\coolfox\victory.exe         cool_fox 运行时
 
 ---
 
-## 六、自己构建运行时（可选）
+## 六、Windows 10 和 Windows 11 的差别
+
+两个系统能跑，但 **Windows 10 需要 Agility SDK**，包内已经带好了：
+
+| | Windows 11 | Windows 10 |
+|---|---|---|
+| 系统自带的 Direct3D 12 | 较新，含 Shader Model 6.6、mesh shader、直接索引描述符堆 | **只到 Shader Model 6.5**，遇到某些 root signature 标志（`c00`/`c01`）会直接拒绝 |
+| 因此 | 直接能跑 | 必须用应用本地的 `D3D12Core.dll`，也就是 Agility SDK |
+
+包内的处理：
+
+```
+engines\scarlett\engine\target\release\D3D12\D3D12Core.dll    ← ScarlettPort 用
+engines\coolfox\D3D12\D3D12Core.dll                           ← cool_fox 用
+```
+
+两个运行时都会**先找 exe 旁边的 `D3D12\` 目录**，找不到才用系统的。所以：
+
+- **Win11**：无视这些文件，用系统的就行
+- **Win10**：靠这两个文件才能建出设备；如果把 exe 单独挪到别处，记得把 `D3D12\` 一起带走
+
+自己构建时：ScarlettPort 的 `setup-scarlett.ps1` 会自动下载 Agility SDK；cool_fox 需要手动放 `D3D12Core.dll`（上游 `docs/` 里有说明）。
+
+还有一个实际差异：Windows 10 上 NVIDIA 驱动版本普遍更老，`SCARLETT_*` 里跟管线缓存相关的行为可能不同——遇到怪问题先看是不是驱动太旧。
+
+---
+
+## 七、自己构建运行时（可选）
 
 ScarlettPort：
 
@@ -115,7 +142,7 @@ cargo build --release -p victory
 
 ---
 
-## 七、实测得到的几条结论（写进预设的原因）
+## 八、实测得到的几条结论（写进预设的原因）
 
 - 标题自己的上采样器默认把输出乘 **2/3**：4K 输出实际渲染 1440p，1080p 输出实际渲染 **720p**。这就是"1080p 看起来糊"的根因。
 - 把这个缩放强制设成 **1.0 会让标题崩溃**（两个引擎都崩）；**0.5 安全**，也就是「清晰 4K」预设：4K 输出、1080p 渲染。
@@ -125,7 +152,7 @@ cargo build --release -p victory
 
 ---
 
-## 八、后续计划
+## 九、后续计划
 
 - 读取上次运行的 `frames.csv`，在窗口里直接显示中位数和 1% low
 - 检查上游是否有新版本（只提示，不自动下载）
