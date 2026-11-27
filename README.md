@@ -12,6 +12,8 @@
 
 ## 一、ZIP 怎么用（三步）
 
+先下载：**[最新发布包](https://github.com/halo-tom/gta6-layer-launcher/releases/latest)**（`gta6-layer-launcher-v0.1.zip`，12.3 MB）
+
 1. **把 ZIP 整个解压**到任意目录（别只从压缩包里拖出 exe，`engines` 文件夹必须跟着）
 2. 双击 **`launcher.cmd`**
 3. 选游戏目录 → 选预设 → 点「**开始游戏**」
