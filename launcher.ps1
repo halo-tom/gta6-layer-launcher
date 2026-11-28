@@ -1,392 +1,764 @@
-﻿# GTA VI 层启动器 - v0.1
-# 把社区兼容层（ScarlettPort / cool_fox）的启动参数、预设和缓存流程包在一起。
-# 不含游戏文件，也不下载任何引擎：它只启动你自己构建的运行时和你自己的转储。
-
-Add-Type -AssemblyName PresentationFramework
-Add-Type -AssemblyName PresentationCore
-Add-Type -AssemblyName WindowsBase
-Add-Type -AssemblyName System.Windows.Forms
+﻿$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
 
 $script:here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$script:portable = Test-Path (Join-Path $script:here 'engines')
-$script:cfgDir = Join-Path $env:APPDATA 'GTA6LayerLauncher'
-$script:cfgPath = Join-Path $script:cfgDir 'config.json'
+$script:packed = Test-Path (Join-Path $script:here 'engines\victory\target\release\victory.exe')
+if ($script:packed) { $script:repo = Join-Path $script:here 'engines\victory' }
+else { $script:repo = 'F:\game\victory-nvidia' }
+$script:play = Join-Path $script:repo 'scripts\play-nvidia.ps1'
+$script:settingsFile = Join-Path $script:repo 'victory-settings.txt'
+$script:cfgDir = Join-Path $env:APPDATA 'VIC-NV'
+$script:cfgFile = Join-Path $script:cfgDir 'settings.json'
+$script:version = 'v0.4'
 
-# ------------------------------------------------------------ 配置
-
-function Find-LocalEngine([string]$engine) {
-    if ($engine -eq 'ScarlettPort') {
-        $p = Join-Path $script:here 'engines\scarlett\engine\target\release\scarlett.exe'
-        if (Test-Path $p) { return $p }
-    } else {
-        $p = Join-Path $script:here 'engines\coolfox\victory.exe'
-        if (Test-Path $p) { return $p }
-    }
-    return $null
-}
-
-function New-DefaultConfig {
-    $sp = Find-LocalEngine 'ScarlettPort'
-    if (-not $sp) { $sp = 'X:\game\scarlettport\engine\target\release\scarlett.exe' }
-    $cf = Find-LocalEngine 'cool_fox'
-    if (-not $cf) { $cf = 'X:\game\coolfox-archive\target\release\victory.exe' }
-    [pscustomobject]@{
-        game    = ''
-        engines = [pscustomobject]@{ 'ScarlettPort' = $sp; 'cool_fox' = $cf }
-        engine  = 'ScarlettPort'
-        preset  = 0
-        capture = $true
-    }
-}
-
-function Load-Config {
-    if (Test-Path $script:cfgPath) {
-        try {
-            $o = (Get-Content -Raw -Encoding UTF8 $script:cfgPath) | ConvertFrom-Json
-            $d = New-DefaultConfig
-            foreach ($k in 'game', 'engines', 'engine', 'preset', 'capture') {
-                if ($null -eq $o.$k) { $o | Add-Member -NotePropertyName $k -NotePropertyValue $d.$k -Force }
-            }
-            if (-not (Test-Path $o.engines.ScarlettPort)) { $o.engines.ScarlettPort = $d.engines.ScarlettPort }
-            if (-not (Test-Path $o.engines.cool_fox)) { $o.engines.cool_fox = $d.engines.cool_fox }
-            return $o
-        } catch { return New-DefaultConfig }
-    }
-    return New-DefaultConfig
-}
-
-function Save-Config($c) {
-    if (-not (Test-Path $script:cfgDir)) { New-Item -ItemType Directory -Force -Path $script:cfgDir | Out-Null }
-    $c | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 $script:cfgPath
-}
-
-$script:cfg = Load-Config
-
-# ------------------------------------------------------------ 预设
-
+# ---------- 设备预设 ----------
 $script:presets = @(
     [pscustomobject]@{
-        name    = '清晰 4K —— 1080p 渲染，升到 4K 呈现'
-        engine  = 'ScarlettPort'
-        console = 'series-x'
-        env     = @{ SCARLETT_RENDER_SCALE = '0.5' }
-        note    = '本机实测：15.8 fps / 63 ms。标题把 1080p 升到 4K，画面最清楚；建议配合 NVIDIA「AI 插帧」使用。'
-    },
+        Name='大显存 · 画质'; Note='16 GB+'; Desc='5070 Ti / 9070 XT / 4080｜DLSS 质量，插帧关'
+        Console='series-x'; ResX='1440'; ResS='720'; Dlss='quality'; Model='k'
+        Fg='0'; FgType='auto'; Fps='1000'; Ambient='0.8'; Spec=''; Air='1'; Room='86'
+    }
     [pscustomobject]@{
-        name    = '流畅 1080p —— Series S 档位'
-        engine  = 'ScarlettPort'
-        console = 'series-s'
-        env     = @{}
-        note    = '本机实测：20.4 fps / 49 ms（248 个世界样本）。标题内部只渲染 720p 再放大，在 4K 屏上会偏软。'
-    },
+        Name='中显存 · 均衡'; Note='12 GB'; Desc='4070 / 4070 S｜DLSS 平衡 + 插帧 2X'
+        Console='series-x'; ResX='1440'; ResS='720'; Dlss='balanced'; Model='k'
+        Fg='2'; FgType='auto'; Fps='1000'; Ambient='0.8'; Spec=''; Air='1'; Room='80'
+    }
     [pscustomobject]@{
-        name    = '旧引擎 —— cool_fox，15 开关'
-        engine  = 'cool_fox'
-        console = 'series-s'
-        env     = @{
-            VICTORY_ASYNC_SUBMIT = '1'; VICTORY_QUEUE2 = '1'; VICTORY_INDIRECT_WINDOW = '1'
-            VICTORY_TEXTURE_NO_WAIT = '1'; VICTORY_LATE_WAIT = '3'; VICTORY_WIDE_BACK = '1'
-            VICTORY_CARD_BUFFERS_MIN_MB = '1'; VICTORY_CARD_BUFFERS_MB = '1024'
-            VICTORY_CARD_REHASH_RUNS = '1'; VICTORY_JOIN_COPIES = '1'; VICTORY_COPY_PLAIN = '1'
-            VICTORY_JOIN_PARTS = '1'; VICTORY_BACK_OWN_VIEW = '1'; VICTORY_INDIRECT_GATHER = '1'
-            VICTORY_REAPER = '1'
-        }
-        note    = '本机实测：9.1 fps / 110 ms。明显更慢，但它是第一个把画面渲对的引擎，留作对照。'
+        Name='小显存 · 帧数'; Note='8 GB'; Desc='4060 / 3060 Ti｜场景 720p，插帧关（省显存）'
+        Console='series-x'; ResX='1440'; ResS='720'; Dlss='performance'; Model=''
+        Fg='0'; FgType='auto'; Fps='1000'; Ambient='0.5'; Spec=''; Air='1'; Room='70'
+    }
+    [pscustomobject]@{
+        Name='弱机 / 核显'; Note='6 GB 及以下'; Desc='最低画质保底能跑｜720p，纹理池最小'
+        Console='series-x'; ResX='1440'; ResS='720'; Dlss='performance'; Model=''
+        Fg='0'; FgType='auto'; Fps='1000'; Ambient='0.5'; Spec=''; Air='1'; Room='64'
     }
 )
 
-# ------------------------------------------------------------ 辅助
+$banner = Join-Path $script:here 'assets\banner.png'
+if (-not (Test-Path $banner)) { $script:bannerPath = '' } else { $script:bannerPath = $banner }
 
-function Find-GameExe([string]$folder) {
-    if (-not $folder) { return $null }
-    $p = Join-Path $folder 'game_scarlett_master.exe'
-    if (Test-Path $p) { return $p }
-    $any = Get-ChildItem $folder -Filter '*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($any) { return $any.FullName }
+$xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="VIC-NV 启动器" Width="1500" Height="1100" MinWidth="1200" MinHeight="900"
+        WindowStartupLocation="CenterScreen" ResizeMode="CanMinimize"
+        Background="#0B0C0F" FontFamily="Microsoft YaHei UI" FontSize="13"
+        UseLayoutRounding="True" SnapsToDevicePixels="True">
+  <Window.Resources>
+    <Style TargetType="ComboBox">
+      <Setter Property="Height" Value="28"/>
+      <Setter Property="Background" Value="#0B0C0F"/>
+      <Setter Property="Foreground" Value="#D6DAE2"/>
+      <Setter Property="BorderBrush" Value="#24272E"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBox">
+            <Grid>
+              <ToggleButton Focusable="False" ClickMode="Press"
+                            IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType="ToggleButton">
+                    <Border Background="#0B0C0F" BorderBrush="#2A2E36" BorderThickness="1" CornerRadius="4">
+                      <Path Data="M0,0 L4,4 L8,0" Stroke="#8E94A0" StrokeThickness="1.4"
+                            HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    </Border>
+                  </ControlTemplate>
+                </ToggleButton.Template>
+              </ToggleButton>
+              <ContentPresenter Margin="9,0,26,0" VerticalAlignment="Center" IsHitTestVisible="False"
+                                Content="{TemplateBinding SelectionBoxItem}"
+                                ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"/>
+              <Popup AllowsTransparency="True" Placement="Bottom" Focusable="False"
+                     IsOpen="{TemplateBinding IsDropDownOpen}">
+                <Border Background="#15171C" BorderBrush="#2A2E36" BorderThickness="1" CornerRadius="4"
+                        Margin="0,2,0,0" MinWidth="{TemplateBinding ActualWidth}" MaxHeight="240">
+                  <ScrollViewer><StackPanel IsItemsHost="True"/></ScrollViewer>
+                </Border>
+              </Popup>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Setter Property="ItemContainerStyle">
+        <Setter.Value>
+          <Style TargetType="ComboBoxItem">
+            <Setter Property="Padding" Value="9,5"/>
+            <Setter Property="Foreground" Value="#D6DAE2"/>
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="ComboBoxItem">
+                  <Border x:Name="bi" Background="Transparent" Padding="{TemplateBinding Padding}">
+                    <TextBlock Text="{Binding Text}" Foreground="#D6DAE2"/>
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsHighlighted" Value="True">
+                      <Setter TargetName="bi" Property="Background" Value="#2A1A0C"/>
+                    </Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
+        </Setter.Value>
+      </Setter>
+      <Setter Property="ItemTemplate">
+        <Setter.Value>
+          <DataTemplate>
+            <TextBlock Text="{Binding Text}" Foreground="#D6DAE2"/>
+          </DataTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <Viewbox Stretch="Uniform">
+  <Grid Width="1200" Height="880">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="150"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <Grid Grid.Row="0">
+      <Border x:Name="bannerBox" Background="#101216"/>
+      <Grid Margin="30,24,30,0">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <StackPanel Grid.Row="0" Orientation="Horizontal">
+          <TextBlock Text="VIC-NV" FontSize="46" FontWeight="Bold" Foreground="#FFFFFF">
+            <TextBlock.Effect>
+              <DropShadowEffect Color="#FF7A1A" BlurRadius="26" ShadowDepth="0" Opacity="0.85"/>
+            </TextBlock.Effect>
+          </TextBlock>
+          <Border Margin="14,10,0,0" VerticalAlignment="Top" Background="#2A1A0C"
+                  BorderBrush="#FF7A1A" BorderThickness="1" CornerRadius="3" Padding="7,2">
+            <TextBlock x:Name="txtVersion" Text="v0.4" FontSize="11" Foreground="#FFB25E"/>
+          </Border>
+        </StackPanel>
+        <TextBlock Grid.Row="1" Margin="3,2,0,0" FontSize="13" Foreground="#B9BEC8"
+                   Text="GTA VI · Xbox Series 移植层 · 便携启动器"/>
+        <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="3,14,0,0">
+          <Border x:Name="chipGame" Background="#15171C" BorderBrush="#24272E" BorderThickness="1" CornerRadius="11" Padding="11,4" Margin="0,0,8,0">
+            <TextBlock x:Name="chipGameText" Text="本体" FontSize="11" Foreground="#8E94A0"/>
+          </Border>
+          <Border x:Name="chipExe" Background="#15171C" BorderBrush="#24272E" BorderThickness="1" CornerRadius="11" Padding="11,4" Margin="0,0,8,0">
+            <TextBlock x:Name="chipExeText" Text="运行时" FontSize="11" Foreground="#8E94A0"/>
+          </Border>
+          <Border x:Name="chipDlss" Background="#15171C" BorderBrush="#24272E" BorderThickness="1" CornerRadius="11" Padding="11,4" Margin="0,0,8,0">
+            <TextBlock x:Name="chipDlssText" Text="DLSS" FontSize="11" Foreground="#8E94A0"/>
+          </Border>
+          <Border x:Name="chipWarm" Background="#15171C" BorderBrush="#24272E" BorderThickness="1" CornerRadius="11" Padding="11,4">
+            <TextBlock x:Name="chipWarmText" Text="管线库" FontSize="11" Foreground="#8E94A0"/>
+          </Border>
+        </StackPanel>
+      </Grid>
+      <Border Height="3" VerticalAlignment="Bottom">
+        <Border.Background>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+            <GradientStop Color="#00FF7A1A" Offset="0"/>
+            <GradientStop Color="#FF7A1A" Offset="0.45"/>
+            <GradientStop Color="#C6FF3D" Offset="0.85"/>
+            <GradientStop Color="#00C6FF3D" Offset="1"/>
+          </LinearGradientBrush>
+        </Border.Background>
+      </Border>
+    </Grid>
+
+    <Grid Grid.Row="1" Margin="26,18,26,0">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="322"/>
+      </Grid.ColumnDefinitions>
+
+      <Grid Grid.Column="0" Margin="0,0,18,0">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="*"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="2,0,0,8">
+          <Rectangle Width="3" Height="15" Fill="#FF7A1A" VerticalAlignment="Center"/>
+          <TextBlock Text="设备预设" Margin="9,0,0,0" FontSize="14" FontWeight="SemiBold" Foreground="#F2F3F5"/>
+          <TextBlock Text="选完可直接开始，下面还能单独改" Margin="10,0,0,0" FontSize="11"
+                     Foreground="#6E7480" VerticalAlignment="Center"/>
+        </StackPanel>
+
+        <ListBox x:Name="lstPresets" Grid.Row="1" Background="Transparent" BorderThickness="0"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" Padding="0">
+          <ListBox.ItemContainerStyle>
+            <Style TargetType="ListBoxItem">
+              <Setter Property="Margin" Value="0,0,0,6"/>
+              <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+              <Setter Property="Template">
+                <Setter.Value>
+                  <ControlTemplate TargetType="ListBoxItem">
+                    <Border x:Name="card" Background="#15171C" BorderBrush="#24272E" BorderThickness="1" CornerRadius="7">
+                      <Grid>
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="4"/>
+                          <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border x:Name="bar" Grid.Column="0" Background="Transparent" CornerRadius="7,0,0,7"/>
+                        <ContentPresenter Grid.Column="1"/>
+                      </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property="IsMouseOver" Value="True">
+                        <Setter TargetName="card" Property="BorderBrush" Value="#3A3F49"/>
+                      </Trigger>
+                      <Trigger Property="IsSelected" Value="True">
+                        <Setter TargetName="card" Property="BorderBrush" Value="#FF7A1A"/>
+                        <Setter TargetName="card" Property="Background" Value="#1B1410"/>
+                        <Setter TargetName="bar" Property="Background" Value="#FF7A1A"/>
+                      </Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </Setter.Value>
+              </Setter>
+            </Style>
+          </ListBox.ItemContainerStyle>
+          <ListBox.ItemTemplate>
+            <DataTemplate>
+              <Grid Margin="15,6,15,6">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                  <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" Foreground="#F2F3F5"/>
+                  <TextBlock Text="{Binding Desc}" FontSize="11" Foreground="#8E94A0" Margin="0,3,0,0"/>
+                </StackPanel>
+                <TextBlock Grid.Column="1" Text="{Binding Note}" FontSize="12" Foreground="#C6FF3D"
+                           VerticalAlignment="Center" Margin="12,0,0,0"/>
+              </Grid>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+
+        <Border Grid.Row="2" Margin="0,0,0,10" Background="#12140F" BorderBrush="#2A3A14" BorderThickness="1"
+                CornerRadius="7" Padding="14,11">
+          <StackPanel>
+            <TextBlock Text="按显卡选一排就行" FontSize="12" FontWeight="SemiBold" Foreground="#C6FF3D"/>
+            <TextBlock Margin="0,5,0,0" FontSize="11.5" Foreground="#9AA0AA" TextWrapping="Wrap" LineHeight="18"
+                       Text="16 GB 以上选「大显存」，12 GB 选「中显存」，8 GB 选「小显存」，更弱选最后一档。"/>
+            <TextBlock Margin="0,1,0,0" FontSize="11.5" Foreground="#8A8F99" TextWrapping="Wrap" LineHeight="18"
+                       Text="插帧要多占 1.5–2 GB 显存，所以 8 GB 及以下反而建议关掉、只降分辨率。"/>
+          </StackPanel>
+        </Border>
+
+        <Border Grid.Row="3" Background="#101216" BorderBrush="#24272E" BorderThickness="1"
+                CornerRadius="7" Padding="14,12">
+          <StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+              <Rectangle Width="3" Height="14" Fill="#C6FF3D" VerticalAlignment="Center"/>
+              <TextBlock Text="游戏设置" Margin="9,0,0,0" FontSize="13" FontWeight="SemiBold" Foreground="#F2F3F5"/>
+              <TextBlock Text="等同于游戏内 F1，改完点开始就生效" FontSize="11" Foreground="#6E7480"
+                         Margin="10,1,0,0" VerticalAlignment="Center"/>
+            </StackPanel>
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                <TextBlock Text="主机档" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
+                <ComboBox x:Name="cmbConsole" Height="28"/>
+              </StackPanel>
+              <StackPanel Grid.Column="1" Margin="0,0,8,0">
+                <TextBlock Text="画面尺寸（DLSS 关时生效）" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
+                <ComboBox x:Name="cmbRes" Height="28"/>
+              </StackPanel>
+              <StackPanel Grid.Column="2">
+                <TextBlock Text="DLSS" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
+                <ComboBox x:Name="cmbDlss" Height="28"/>
+              </StackPanel>
+            </Grid>
+            <Grid Margin="0,9,0,0">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                <TextBlock Text="插帧倍率" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
+                <ComboBox x:Name="cmbFg" Height="28"/>
+              </StackPanel>
+              <StackPanel Grid.Column="1" Margin="0,0,8,0">
+                <TextBlock Text="插帧类型" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
+                <ComboBox x:Name="cmbFgType" Height="28"/>
+              </StackPanel>
+              <StackPanel Grid.Column="2">
+                <TextBlock Text="帧率上限" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
+                <ComboBox x:Name="cmbFps" Height="28"/>
+              </StackPanel>
+            </Grid>
+            <Grid Margin="0,9,0,0">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                <TextBlock Text="环境光" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
+                <ComboBox x:Name="cmbAmbient" Height="28"/>
+              </StackPanel>
+              <StackPanel Grid.Column="1" Margin="0,0,8,0">
+                <TextBlock Text="反射补光" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
+                <ComboBox x:Name="cmbSpec" Height="28"/>
+              </StackPanel>
+              <StackPanel Grid.Column="2" Margin="0,0,8,0">
+                <TextBlock Text="雾上限" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
+                <ComboBox x:Name="cmbAir" Height="28"/>
+              </StackPanel>
+              <StackPanel Grid.Column="3">
+                <TextBlock Text="DLSS 模型" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
+                <ComboBox x:Name="cmbModel" Height="28"/>
+              </StackPanel>
+            </Grid>
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <Border Grid.Column="1" Background="#101216" BorderBrush="#24272E" BorderThickness="1"
+              CornerRadius="7" Padding="16,14">
+        <StackPanel>
+          <StackPanel Orientation="Horizontal">
+            <Rectangle Width="3" Height="15" Fill="#C6FF3D" VerticalAlignment="Center"/>
+            <TextBlock Text="运行状态" Margin="9,0,0,0" FontSize="14" FontWeight="SemiBold" Foreground="#F2F3F5"/>
+          </StackPanel>
+
+          <TextBlock Text="游戏目录" FontSize="11" Foreground="#8E94A0" Margin="0,14,0,5"/>
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="txtGame" Grid.Column="0" Height="30" Padding="8,0" FontSize="12"
+                     VerticalContentAlignment="Center" Background="#0B0C0F" Foreground="#D6DAE2"
+                     BorderBrush="#24272E" CaretBrush="#FF7A1A"/>
+            <Button x:Name="btnBrowse" Grid.Column="1" Content="…" Width="34" Height="30" Margin="6,0,0,0"
+                    Background="#1A1D23" Foreground="#D6DAE2" BorderBrush="#24272E"/>
+          </Grid>
+
+          <Border Height="1" Background="#1E2128" Margin="0,14,0,12"/>
+
+          <Grid Margin="0,0,0,8">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="76"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <TextBlock Text="运行时" Grid.Column="0" FontSize="12" Foreground="#8E94A0"/>
+            <TextBlock x:Name="valEngine" Grid.Column="1" FontSize="12" Foreground="#D6DAE2" TextWrapping="Wrap"/>
+          </Grid>
+          <Grid Margin="0,0,0,8">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="76"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <TextBlock Text="管线库" Grid.Column="0" FontSize="12" Foreground="#8E94A0"/>
+            <TextBlock x:Name="valWarm" Grid.Column="1" FontSize="12" Foreground="#D6DAE2"/>
+          </Grid>
+          <Grid Margin="0,0,0,8">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="76"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <TextBlock Text="DLSS" Grid.Column="0" FontSize="12" Foreground="#8E94A0"/>
+            <TextBlock x:Name="valDlss" Grid.Column="1" FontSize="12" Foreground="#D6DAE2"/>
+          </Grid>
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="76"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <TextBlock Text="预计" Grid.Column="0" FontSize="12" Foreground="#8E94A0"/>
+            <TextBlock x:Name="valExpect" Grid.Column="1" FontSize="12" Foreground="#C6FF3D" TextWrapping="Wrap"/>
+          </Grid>
+
+          <Border Height="1" Background="#1E2128" Margin="0,13,0,12"/>
+          <Button x:Name="btnPrep" Content="准备缓存（管线预热）" Height="34" FontSize="12"
+                  Background="#1A1D23" Foreground="#D6DAE2" BorderBrush="#24272E"/>
+          <Button x:Name="btnDlss" Content="下载 DLSS 文件" Height="34" FontSize="12" Margin="0,8,0,0"
+                  Background="#1A1D23" Foreground="#D6DAE2" BorderBrush="#24272E"/>
+          <Button x:Name="btnFsr" Content="下载 FSR 3（RTX 20/30、AMD 用）" Height="34" FontSize="12" Margin="0,8,0,0"
+                  Background="#1A1D23" Foreground="#D6DAE2" BorderBrush="#24272E"/>
+          <Button x:Name="btnLogs" Content="打开日志目录" Height="34" FontSize="12" Margin="0,8,0,0"
+                  Background="#1A1D23" Foreground="#D6DAE2" BorderBrush="#24272E"/>
+
+          <TextBlock Text="游戏内 F1 仍可临时改；F3 看帧数。" FontSize="11" Foreground="#6E7480"
+                     TextWrapping="Wrap" LineHeight="17" Margin="0,12,0,0"/>
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <Border Grid.Row="2" Background="#0E1014" BorderBrush="#1B1E24" BorderThickness="0,1,0,0" Padding="26,13,26,13">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <TextBlock x:Name="txtStatus" Grid.Column="0" VerticalAlignment="Center" FontSize="12"
+                   Foreground="#8E94A0" TextTrimming="CharacterEllipsis" Text="选一套预设，点开始游戏。"/>
+        <Button x:Name="btnPlay" Grid.Column="1" Content="开始游戏" Height="42" Width="190"
+                FontSize="15" FontWeight="SemiBold" Foreground="#12100C" BorderThickness="0">
+          <Button.Background>
+            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+              <GradientStop Color="#FFB25E" Offset="0"/>
+              <GradientStop Color="#FF7A1A" Offset="1"/>
+            </LinearGradientBrush>
+          </Button.Background>
+        </Button>
+      </Grid>
+    </Border>
+  </Grid>
+  </Viewbox>
+</Window>
+'@
+
+$win = [Windows.Markup.XamlReader]::Parse($xaml)
+foreach ($n in 'txtVersion','txtGame','btnBrowse','lstPresets','cmbConsole','cmbRes','cmbDlss','cmbFg','cmbFgType',
+               'cmbFps','cmbAmbient','cmbSpec','cmbAir','cmbModel','btnPlay','btnPrep','btnDlss','btnFsr','btnLogs',
+               'txtStatus','valEngine','valWarm','valDlss','valExpect',
+               'chipGame','chipGameText','chipExe','chipExeText','chipDlss','chipDlssText','chipWarm','chipWarmText',
+               'bannerBox') {
+    Set-Variable -Name $n -Scope Script -Value $win.FindName($n)
+}
+
+if ($script:bannerPath) {
+    $img = New-Object System.Windows.Media.Imaging.BitmapImage
+    $img.BeginInit(); $img.UriSource = [Uri]$script:bannerPath; $img.CacheOption = 'OnLoad'; $img.EndInit()
+    $brush = New-Object System.Windows.Media.ImageBrush $img
+    $brush.Stretch = 'UniformToFill'
+    $bannerBox.Background = $brush
+}
+$txtVersion.Text = $script:version
+
+# ---------- 下拉项 ----------
+function New-Items($pairs) {
+    $list = New-Object System.Collections.ArrayList
+    foreach ($p in $pairs) {
+        [void]$list.Add([pscustomobject]@{ Text=$p[0]; Tag=$p[1] })
+    }
+    return $list
+}
+
+$script:consoleItems = New-Items @(@('Series X（完整画质）','series-x'), @('Series S（更快）','series-s'))
+$script:resXItems    = New-Items @(@('2560×1440','1440'), @('1080p → 1440p','1080to1440'), @('4K 3840×2160','4k'))
+$script:resSItems    = New-Object System.Collections.ArrayList
+[void]$script:resSItems.Add([pscustomobject]@{ Text='1280×720（游戏原生）'; Tag='720' })
+$script:dlssItems    = New-Items @(@('质量（最清晰）','quality'), @('平衡','balanced'), @('性能','performance'), @('DLAA（原生）','dlaa'), @('关','off'))
+$script:fgItems      = New-Items @(@('关','0'), @('2X','2'), @('3X','3'), @('4X','4'), @('6X','6'))
+$script:fgTypeItems  = New-Items @(@('自动','auto'), @('DLSS 插帧','dlss'), @('FSR 3（老卡）','fsr'))
+$script:fpsItems     = New-Items @(@('不限','1000'), @('120','120'), @('60','60'), @('30（游戏原生）','30'))
+$script:ambientItems = New-Items @(@('0.8（默认）','0.8'), @('0.5（更暗更实）','0.5'), @('1','1'), @('关（可能全黑）',''))
+$script:specItems    = New-Items @(@('关（无地面白光）',''), @('开（反射补天光）','1'))
+$script:airItems     = New-Items @(@('1（压黄雾）','1'), @('1.5（默认）','1.5'), @('2','2'), @('不限制（最黄）',''))
+
+foreach ($pair in @(
+    @($cmbConsole,$script:consoleItems), @($cmbRes,$script:resXItems), @($cmbDlss,$script:dlssItems),
+    @($cmbFg,$script:fgItems), @($cmbFgType,$script:fgTypeItems), @($cmbFps,$script:fpsItems),
+    @($cmbAmbient,$script:ambientItems), @($cmbSpec,$script:specItems), @($cmbAir,$script:airItems),
+    @($cmbModel,$(New-Items @(@('默认',''), @('K（推荐）','k'), @('M','m'), @('J','j'))))
+)) {
+    $cb = $pair[0]
+    $cb.DisplayMemberPath = 'Text'
+    $cb.ItemsSource = $pair[1]
+    $cb.SelectedIndex = 0
+}
+
+# ---------- 通用 ----------
+function Show-Error([string]$msg) {
+    [System.Windows.MessageBox]::Show($msg, 'VIC-NV 启动器', 'OK', 'Warning') | Out-Null
+}
+function Select-Tag($combo, [string]$tag) {
+    for ($i = 0; $i -lt $combo.Items.Count; $i++) {
+        if ([string]$combo.Items[$i].Tag -eq $tag) { $combo.SelectedIndex = $i; return }
+    }
+    $combo.SelectedIndex = 0
+}
+function Get-Tag($combo) { return [string]$combo.SelectedItem.Tag }
+
+function Get-GameExe([string]$dir) {
+    if (-not $dir -or -not (Test-Path $dir)) { return $null }
+    $direct = Join-Path $dir 'game_scarlett_master.exe'
+    if (Test-Path $direct) { return $direct }
+    $hit = Get-ChildItem -Path $dir -Filter 'game_scarlett_master.exe' -File -Recurse -Depth 2 -ErrorAction SilentlyContinue |
+           Select-Object -First 1
+    if ($hit) { return $hit.FullName }
     return $null
 }
-
-function Get-EngineExe([string]$engine) {
-    $path = $script:cfg.engines.$engine
-    # 便携包（旁边有 engines 目录）只认包内的引擎，避免用配置里的外部路径把已删掉的引擎又列出来
-    if ($script:portable) {
-        if ($path -and (Test-Path $path) -and ($path.StartsWith($script:here, 'OrdinalIgnoreCase'))) { return $path }
-        $local = Find-LocalEngine $engine
-        if ($local) { return $local }
-        return $null
+function Get-Engine { Join-Path $script:repo 'target\release\victory.exe' }
+function Test-Dlss {
+    foreach ($p in @(
+        (Join-Path $script:repo 'nvidia-sdk\Streamline\bin\x64\sl.interposer.dll'),
+        (Join-Path $script:here 'nvidia-sdk\Streamline\bin\x64\sl.interposer.dll'),
+        (Join-Path $env:LOCALAPPDATA 'victory\nvidia-sdk\Streamline\bin\x64\sl.interposer.dll')
+    )) {
+        if (Test-Path $p) { return $true }
     }
-    if ($path -and (Test-Path $path)) { return $path }
-    $local = Find-LocalEngine $engine
-    if ($local) { return $local }
-    return $null
+    return $false
 }
 
-function Show-Error([string]$text) {
-    [System.Windows.MessageBox]::Show($text, 'GTA VI 层启动器', 'OK', 'Warning') | Out-Null
-}
-
-# ------------------------------------------------------------ 界面
-
-$window = New-Object System.Windows.Window
-$window.Title = 'GTA VI 层启动器 - v0.1'
-$window.Width = 840
-$window.Height = 640
-$window.WindowStartupLocation = 'CenterScreen'
-$window.Background = '#1b1b1f'
-
-$panel = New-Object System.Windows.Controls.StackPanel
-$panel.Margin = '16'
-$window.Content = $panel
-
-function Add-Text([string]$text, [double]$size = 12, [string]$colour = '#e8e8ea') {
-    $tb = New-Object System.Windows.Controls.TextBlock
-    $tb.Text = $text
-    $tb.FontSize = $size
-    $tb.Foreground = $colour
-    $tb.TextWrapping = 'Wrap'
-    $tb.Margin = '0,2,0,6'
-    $panel.Children.Add($tb) | Out-Null
-    return $tb
-}
-
-Add-Text 'GTA VI 层启动器' 20 '#ffffff' | Out-Null
-Add-Text '启动你自己构建的兼容层，运行你自己合法拥有的转储。本程序不含、也不下载任何游戏文件。' 11 '#9aa0a6' | Out-Null
-
-Add-Text '游戏目录（含 game_scarlett_master.exe 的那个文件夹）' 12 '#c8c8cc' | Out-Null
-$rowGame = New-Object System.Windows.Controls.StackPanel
-$rowGame.Orientation = 'Horizontal'
-$panel.Children.Add($rowGame) | Out-Null
-
-$txtGame = New-Object System.Windows.Controls.TextBox
-$txtGame.Width = 630
-$txtGame.Text = $script:cfg.game
-$txtGame.Margin = '0,0,8,8'
-$rowGame.Children.Add($txtGame) | Out-Null
-
-$btnGame = New-Object System.Windows.Controls.Button
-$btnGame.Content = '浏览…'
-$btnGame.Width = 90
-$btnGame.Margin = '0,0,0,8'
-$rowGame.Children.Add($btnGame) | Out-Null
-
-Add-Text '引擎' 12 '#c8c8cc' | Out-Null
-$rowEngine = New-Object System.Windows.Controls.StackPanel
-$rowEngine.Orientation = 'Horizontal'
-$panel.Children.Add($rowEngine) | Out-Null
-
-$cmbEngine = New-Object System.Windows.Controls.ComboBox
-$cmbEngine.Width = 180
-$cmbEngine.Margin = '0,0,8,8'
-# 只列出有 exe 的引擎（便携包里没有的就是没有，下拉框也不该出现）
-$script:engines = @(@('ScarlettPort', 'cool_fox') | Where-Object { $null -ne (Get-EngineExe $_) })
-if ($script:engines.Count -eq 0) { $script:engines = @('ScarlettPort') }
-foreach ($e in $script:engines) { $cmbEngine.Items.Add($e) | Out-Null }
-if ($script:engines -contains $script:cfg.engine) { $cmbEngine.SelectedItem = $script:cfg.engine } else { $cmbEngine.SelectedItem = $script:engines[0] }
-$rowEngine.Children.Add($cmbEngine) | Out-Null
-
-$txtEngine = New-Object System.Windows.Controls.TextBox
-$txtEngine.Width = 440
-$txtEngine.Margin = '0,0,8,8'
-$rowEngine.Children.Add($txtEngine) | Out-Null
-
-$btnEngine = New-Object System.Windows.Controls.Button
-$btnEngine.Content = '浏览…'
-$btnEngine.Width = 90
-$btnEngine.Margin = '0,0,0,8'
-$rowEngine.Children.Add($btnEngine) | Out-Null
-
-Add-Text '预设' 12 '#c8c8cc' | Out-Null
-$lstPresets = New-Object System.Windows.Controls.ListBox
-$lstPresets.Height = 100
-$lstPresets.Margin = '0,0,0,8'
-# 只列出引擎确实存在的预设，缺引擎的不显示（精简包里没有 cool_fox）
-$script:shown = @($script:presets | Where-Object { Get-EngineExe $_.engine })
-if ($script:shown.Count -eq 0) { $script:shown = $script:presets }
-foreach ($p in $script:shown) { $lstPresets.Items.Add($p.name) | Out-Null }
-$idx = [int]$script:cfg.preset
-if ($idx -lt 0 -or $idx -ge $script:shown.Count) { $idx = 0 }
-$lstPresets.SelectedIndex = $idx
-$panel.Children.Add($lstPresets) | Out-Null
-
-$lblNote = Add-Text '' 11 '#9aa0a6'
-$lblNote.Margin = '0,0,0,10'
-
-$chkCapture = New-Object System.Windows.Controls.CheckBox
-$chkCapture.Content = '记录逐帧日志（frames.csv），便于事后测量'
-$chkCapture.Foreground = '#c8c8cc'
-$chkCapture.IsChecked = [bool]$script:cfg.capture
-$chkCapture.Margin = '0,0,0,10'
-$panel.Children.Add($chkCapture) | Out-Null
-
-$rowButtons = New-Object System.Windows.Controls.StackPanel
-$rowButtons.Orientation = 'Horizontal'
-$panel.Children.Add($rowButtons) | Out-Null
-
-function Add-Button([string]$text, [int]$width) {
-    $b = New-Object System.Windows.Controls.Button
-    $b.Content = $text
-    $b.Width = $width
-    $b.Height = 34
-    $b.Margin = '0,0,8,8'
-    $rowButtons.Children.Add($b) | Out-Null
-    return $b
-}
-
-$btnPrep = Add-Button '准备缓存' 130
-$btnPlay = Add-Button '开始游戏' 110
-$btnLogs = Add-Button '打开日志目录' 130
-$btnReport = Add-Button '反馈问题' 100
-
-$txtStatus = Add-Text '' 11 '#8fbf8f'
-$txtStatus.Margin = '0,8,0,0'
-
-# ------------------------------------------------------------ 交互
-
-function Refresh-EngineBox {
-    $txtEngine.Text = (Get-EngineExe $cmbEngine.SelectedItem)
-}
-
-function Update-Note {
-    $i = $lstPresets.SelectedIndex
-    if ($i -ge 0 -and $i -lt $script:shown.Count) { $lblNote.Text = $script:shown[$i].note }
-}
-
-function Update-Status {
-    $lines = @()
-    if ($txtGame.Text -and (Test-Path $txtGame.Text)) {
-        if (Find-GameExe $txtGame.Text) { $lines += '游戏：已找到可执行文件' } else { $lines += '游戏：该目录没有可执行文件' }
-    } else { $lines += '游戏目录未设置' }
-
-    if ($txtEngine.Text -and (Test-Path $txtEngine.Text)) { $lines += '引擎：已找到' } else { $lines += '引擎：未找到' }
-
-    $cache = Join-Path $env:LOCALAPPDATA 'ScarlettPort'
-    if (Test-Path $cache) {
-        $sum = (Get-ChildItem $cache -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
-        $lines += ('运行时缓存：{0:N1} GB' -f ($sum / 1GB))
+function Test-Fsr {
+    foreach ($p in @(
+        (Join-Path $script:repo 'amd-sdk\FidelityFX\bin\amd_fidelityfx_framegeneration_dx12.dll'),
+        (Join-Path $script:repo 'amd-sdk\FidelityFX\bin\amd_fidelityfx_loader_dx12.dll')
+    )) {
+        if (Test-Path $p) { return $true }
     }
-    $lines += ('C 盘剩余 {0} GB' -f [int]((Get-PSDrive C).Free / 1GB))
-    $txtStatus.Text = ($lines -join '　|　')
+    return $false
 }
 
-$btnGame.Add_Click({
-    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-    if ($txtGame.Text) { $dlg.SelectedPath = $txtGame.Text }
-    if ($dlg.ShowDialog() -eq 'OK') {
-        $txtGame.Text = $dlg.SelectedPath
-        $script:cfg.game = $dlg.SelectedPath
-        Save-Config $script:cfg
-        Update-Status
-    }
-})
+function Get-GpuName {
+    try {
+        $vc = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue |
+              Sort-Object -Property AdapterRAM -Descending | Select-Object -First 1
+        if ($vc) { return $vc.Name }
+    } catch { }
+    return ''
+}
 
-$btnEngine.Add_Click({
-    $dlg = New-Object System.Windows.Forms.OpenFileDialog
-    $dlg.Filter = '可执行文件 (*.exe)|*.exe|所有文件 (*.*)|*.*'
-    if ($txtEngine.Text) { $dlg.InitialDirectory = (Split-Path -Parent $txtEngine.Text) }
-    if ($dlg.ShowDialog() -eq 'OK') {
-        $txtEngine.Text = $dlg.FileName
-        $script:cfg.engines.($cmbEngine.SelectedItem) = $dlg.FileName
-        Save-Config $script:cfg
-        Update-Status
-    }
-})
+function Get-FgCapability([string]$gpu) {
+    if ($gpu -match 'RTX\s*50') { return 'DLSS 插帧（最高 6X）' }
+    if ($gpu -match 'RTX\s*40') { return 'DLSS 插帧（2X）' }
+    if ($gpu -match 'RTX\s*(20|30)') { return 'FSR 3 插帧（2X，需下载 FSR）' }
+    if ($gpu -match 'GeForce') { return 'FSR 3 插帧（可能不支持）' }
+    return 'FSR 3 插帧（2X，需下载 FSR）'
+}
+function Get-WarmCount {
+    $p = Join-Path $env:LOCALAPPDATA 'victory\cache\pipelines\warm-done.txt'
+    if (Test-Path $p) { return (Get-Content $p -ErrorAction SilentlyContinue | Measure-Object).Count }
+    return 0
+}
 
-$cmbEngine.Add_SelectionChanged({
-    Refresh-EngineBox
-    $script:cfg.engine = $cmbEngine.SelectedItem
-    Save-Config $script:cfg
-    Update-Status
-})
+function Set-Chip($border, $text, [bool]$ok, [string]$label) {
+    if ($ok) {
+        $border.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(26,38,22))
+        $border.BorderBrush = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(90,130,60))
+        $text.Foreground = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(198,255,61))
+        $text.Text = "$label · 就绪"
+    } else {
+        $border.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(36,22,16))
+        $border.BorderBrush = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(120,60,30))
+        $text.Foreground = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(255,178,94))
+        $text.Text = "$label · 缺失"
+    }
+}
+
+function Update-State {
+    $game = $txtGame.Text.Trim()
+    $gameExe = Get-GameExe $game
+    $engine = Get-Engine
+    $hasDlss = Test-Dlss
+    $warm = Get-WarmCount
+
+    Set-Chip $chipGame $chipGameText ([bool]$gameExe) '本体'
+    Set-Chip $chipExe $chipExeText (Test-Path $engine) '运行时'
+    Set-Chip $chipDlss $chipDlssText $hasDlss 'DLSS'
+    Set-Chip $chipWarm $chipWarmText ($warm -gt 0) '管线库'
+
+    $valEngine.Text = if (Test-Path $engine) { (Split-Path $engine -Leaf) } else { '缺失' }
+    $valWarm.Text = if ($warm -gt 0) { ('{0:N0} 条已预热' -f $warm) } else { '未预热' }
+    $valDlss.Text = if ($hasDlss) { '已就位' } else { '未下载' }
+
+    $fg = Get-Tag $cmbFg
+    $dlss = Get-Tag $cmbDlss
+    if (-not $hasDlss) { $valExpect.Text = '需先下载 DLSS / FSR' }
+    elseif ($dlss -eq 'off') { $valExpect.Text = '无插帧（DLSS 关）' }
+    elseif ($fg -eq '0') { $valExpect.Text = '可开插帧（F1 里切）' }
+    else { $valExpect.Text = $fg + 'X · ' + (Get-FgCapability (Get-GpuName)) }
+}
+
+function Apply-Preset($p) {
+    Select-Tag $cmbConsole $p.Console
+    Update-ResItems
+    if ($p.Console -eq 'series-x') { Select-Tag $cmbRes $p.ResX } else { Select-Tag $cmbRes $p.ResS }
+    Select-Tag $cmbDlss $p.Dlss
+    Select-Tag $cmbModel $p.Model
+    Select-Tag $cmbFg $p.Fg
+    Select-Tag $cmbFgType $p.FgType
+    Select-Tag $cmbFps $p.Fps
+    Select-Tag $cmbAmbient $p.Ambient
+    Select-Tag $cmbSpec $p.Spec
+    Select-Tag $cmbAir $p.Air
+    $script:presetRoom = $p.Room
+}
+
+function Update-ResItems {
+    $isS = ((Get-Tag $cmbConsole) -eq 'series-s')
+    if ($isS) {
+        $cmbRes.ItemsSource = $script:resSItems
+    } else {
+        $cmbRes.ItemsSource = $script:resXItems
+    }
+}
+
+function Read-Settings {
+    @{
+        game    = $txtGame.Text
+        preset  = $lstPresets.SelectedIndex
+        console = Get-Tag $cmbConsole
+        res     = Get-Tag $cmbRes
+        dlss    = Get-Tag $cmbDlss
+        fg      = Get-Tag $cmbFg
+        fgtype  = Get-Tag $cmbFgType
+        fps     = Get-Tag $cmbFps
+        ambient = Get-Tag $cmbAmbient
+        spec    = Get-Tag $cmbSpec
+        air     = Get-Tag $cmbAir
+        model   = Get-Tag $cmbModel
+    }
+}
+function Save-Cfg {
+    New-Item -ItemType Directory -Force $script:cfgDir | Out-Null
+    (Read-Settings) | ConvertTo-Json | Set-Content -Path $script:cfgFile -Encoding UTF8
+}
+function Load-Cfg {
+    if (-not (Test-Path $script:cfgFile)) { return $false }
+    try {
+        $c = Get-Content $script:cfgFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($c.game) { $txtGame.Text = $c.game }
+        if ($null -ne $c.preset) { $lstPresets.SelectedIndex = [int]$c.preset }
+        Select-Tag $cmbConsole ([string]$c.console)
+        Update-ResItems
+        Select-Tag $cmbRes ([string]$c.res)
+        Select-Tag $cmbDlss ([string]$c.dlss)
+        Select-Tag $cmbFg ([string]$c.fg)
+        Select-Tag $cmbFgType ([string]$c.fgtype)
+        Select-Tag $cmbFps ([string]$c.fps)
+        Select-Tag $cmbAmbient ([string]$c.ambient)
+        Select-Tag $cmbSpec ([string]$c.spec)
+        Select-Tag $cmbAir ([string]$c.air)
+        Select-Tag $cmbModel ([string]$c.model)
+        return $true
+    } catch { return $false }
+}
+
+function Write-VictorySettings {
+    $s = Read-Settings
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add('VICTORY_DSTORAGE_IO = overlapped')
+    $lines.Add('VICTORY_MENU_CONSOLE = ' + $s.console)
+    if ($s.console -ne 'series-s') { $lines.Add('VICTORY_MENU_RES = ' + $s.res) }
+    $lines.Add('VICTORY_MENU_DLSS = ' + $s.dlss)
+    $lines.Add('VICTORY_MENU_FRAMEGEN = ' + $s.fg)
+    $lines.Add('VICTORY_MENU_FG_TYPE = ' + $s.fgtype)
+    $lines.Add('VICTORY_MENU_FPS = ' + $s.fps)
+    $lines.Add('VICTORY_DLSS_PRESET = ' + $s.model)
+    $lines.Add('VICTORY_AMBIENT = ' + $s.ambient)
+    $lines.Add('VICTORY_AMBIENT_SPECULAR = ' + $s.spec)
+    $lines.Add('VICTORY_AMBIENT_AIR = ' + $s.air)
+    $lines.Add('VICTORY_AMBIENT_SHADE = 1.6,0.8')
+    $room = if ($script:presetRoom) { $script:presetRoom } else { '86' }
+    $lines.Add('VICTORY_TEXTURE_ROOM_PERCENT = ' + $room)
+    Set-Content -Path $script:settingsFile -Value $lines -Encoding ASCII
+}
+
+# ---------- 事件 ----------
+$lstPresets.ItemsSource = $script:presets
+$lstPresets.SelectedIndex = 0
+$txtGame.Text = 'F:\game\GTA6.Xbox.v1.0.2.1-CYBERLEEK'
+
+$script:loading = $true
+$null = Load-Cfg
+if ($lstPresets.SelectedIndex -lt 0) { $lstPresets.SelectedIndex = 0 }
+Apply-Preset $script:presets[$lstPresets.SelectedIndex]
+$script:loading = $false
+Update-State
+Save-Cfg
 
 $lstPresets.Add_SelectionChanged({
-    Update-Note
-    $script:cfg.preset = $lstPresets.SelectedIndex
-    Save-Config $script:cfg
+    if ($script:loading) { return }
+    $script:loading = $true
+    if ($lstPresets.SelectedIndex -ge 0) { Apply-Preset $script:presets[$lstPresets.SelectedIndex] }
+    $script:loading = $false
+    Save-Cfg; Update-State
 })
 
-$chkCapture.Add_Click({
-    $script:cfg.capture = [bool]$chkCapture.IsChecked
-    Save-Config $script:cfg
+$cmbConsole.Add_SelectionChanged({
+    if ($script:loading) { return }
+    $old = Get-Tag $cmbRes
+    Update-ResItems
+    if ($script:loading) { return }
+    Select-Tag $cmbRes $old
+    Save-Cfg; Update-State
+})
+
+foreach ($cb in @($cmbRes,$cmbDlss,$cmbFg,$cmbFgType,$cmbFps,$cmbAmbient,$cmbSpec,$cmbAir,$cmbModel)) {
+    $cb.Add_SelectionChanged({ if (-not $script:loading) { Save-Cfg; Update-State } })
+}
+$txtGame.Add_TextChanged({ try { Save-Cfg } catch { }; try { Update-State } catch { } })
+
+$btnBrowse.Add_Click({
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dlg.Description = '选游戏目录（里面应该有 game_scarlett_master.exe）'
+    if ($dlg.ShowDialog() -eq 'OK') { $txtGame.Text = $dlg.SelectedPath }
 })
 
 $btnLogs.Add_Click({
-    $exe = $txtEngine.Text
-    if ($exe -and (Test-Path $exe)) {
-        $repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $exe)))
-        $dir = Join-Path $repo 'logs'
-        if (Test-Path $dir) { Start-Process explorer.exe $dir; return }
-    }
-    Start-Process explorer.exe $env:LOCALAPPDATA
+    $dir = Join-Path $env:LOCALAPPDATA 'victory\logs'
+    if (-not (Test-Path $dir)) { Show-Error '还没有日志目录，先启动一次游戏。'; return }
+    Start-Process explorer.exe $dir
 })
 
-$btnReport.Add_Click({
-    Start-Process 'https://github.com/halo-tom/gta6-layer-launcher/issues/new'
+$btnDlss.Add_Click({
+    if (Test-Dlss) {
+        [System.Windows.MessageBox]::Show("DLSS 文件已经在了：`n$(Join-Path $script:repo 'nvidia-sdk\Streamline\bin\x64')", 'VIC-NV 启动器', 'OK', 'Information') | Out-Null
+        return
+    }
+    $cmd = Join-Path $script:repo 'Get-NVIDIA-DLSS.cmd'
+    if (-not (Test-Path $cmd)) { Show-Error "找不到 Get-NVIDIA-DLSS.cmd：`n$($script:repo)"; return }
+    Start-Process cmd.exe -ArgumentList ('/c ""{0}""' -f $cmd) -WorkingDirectory $script:repo
+    $txtStatus.Text = '正在下载 NVIDIA 的 DLSS 文件（约 70 MB）。'
+})
+
+$btnFsr.Add_Click({
+    if (Test-Fsr) {
+        [System.Windows.MessageBox]::Show("FSR 3 文件已经在了：`n$(Join-Path $script:repo 'amd-sdk\FidelityFX\bin')", 'VIC-NV 启动器', 'OK', 'Information') | Out-Null
+        return
+    }
+    $cmd = Join-Path $script:repo 'Get-AMD-FSR.cmd'
+    if (-not (Test-Path $cmd)) { Show-Error "找不到 Get-AMD-FSR.cmd：`n$($script:repo)"; return }
+    Start-Process cmd.exe -ArgumentList ('/c ""{0}""' -f $cmd) -WorkingDirectory $script:repo
+    $txtStatus.Text = '正在下载 AMD 的 FSR 3 文件（约 30 MB）。RTX 20/30 和 AMD 卡插帧要用它。'
 })
 
 $btnPrep.Add_Click({
-    try {
-        $game = $txtGame.Text
-        $exe = Get-EngineExe $cmbEngine.SelectedItem
-        if (-not $game -or -not (Test-Path $game)) { Show-Error '请先选择游戏目录。'; return }
-        if (-not $exe) { Show-Error '没有找到引擎可执行文件，请用「浏览…」指定。'; return }
-        $tmp = Join-Path $env:TEMP 'gta6-prep.cmd'
-        $lines = @(
-            '@echo off',
-            "set `"SCARLETT_GAME_DIR=$game`"",
-            'echo === 着色器 ===',
-            "`"$exe`" shaders --jobs 20",
-            'echo === 管线 ===',
-            "`"$exe`" warm",
-            'echo === 完成 ===',
-            'pause'
-        )
-        Set-Content -Encoding ASCII -Path $tmp -Value $lines
-        Start-Process cmd.exe -ArgumentList '/c', $tmp
-        $txtStatus.Text = '缓存构建已在独立窗口开始（可随时关闭，下次会接着做）'
-    } catch {
-        Show-Error ('无法启动缓存构建：' + $_.Exception.Message)
-    }
+    $game = $txtGame.Text.Trim()
+    if (-not (Get-GameExe $game)) { Show-Error '先选一个有效的游戏目录。'; return }
+    $engine = Get-Engine
+    if (-not (Test-Path $engine)) { Show-Error "找不到运行时：`n$engine"; return }
+    $ok = [System.Windows.MessageBox]::Show(
+        "会把标题的 88,000 多条管线全部预建好（约 20-30 分钟，可随时关掉，下次接着跑）。`n`n现在开始吗？",
+        'VIC-NV 启动器', 'YesNo', 'Question')
+    if ($ok -ne 'Yes') { return }
+    Start-Process $engine -ArgumentList @('preload', $game)
+    $txtStatus.Text = '正在预热管线：会开一个黑窗口，跑完自动关。期间别启动游戏。'
 })
 
 $btnPlay.Add_Click({
     try {
-        $game = $txtGame.Text
-        $engine = $cmbEngine.SelectedItem
-        $exe = Get-EngineExe $engine
-        if ($lstPresets.SelectedIndex -lt 0) { Show-Error '请先选择一个预设。'; return }
-        $preset = $script:shown[$lstPresets.SelectedIndex]
-        if (-not $game -or -not (Test-Path $game)) { Show-Error '请先选择游戏目录。'; return }
-        if (-not $exe) { Show-Error '没有找到引擎可执行文件，请用「浏览…」指定。'; return }
-        $gameExe = Find-GameExe $game
-        if (-not $gameExe) { Show-Error '该目录里没有游戏可执行文件。'; return }
+        $game = $txtGame.Text.Trim()
+        if (-not (Get-GameExe $game)) { Show-Error '这个目录里没找到 game_scarlett_master.exe。'; return }
+        $engine = Get-Engine
+        if (-not (Test-Path $engine)) { Show-Error "找不到运行时：`n$engine"; return }
+        if (-not (Test-Path $script:play)) { Show-Error "找不到启动脚本：`n$($script:play)"; return }
 
-        foreach ($k in $preset.env.Keys) { Set-Item -Path ('env:' + $k) -Value $preset.env[$k] }
-
-        if ($engine -eq 'ScarlettPort') {
-            $env:SCARLETT_GAME_DIR = $game
-            if ($chkCapture.IsChecked) { $env:SCARLETT_CAPTURE_LOG = '1' } else { Remove-Item env:SCARLETT_CAPTURE_LOG -ErrorAction SilentlyContinue }
-            if (-not $preset.env.ContainsKey('SCARLETT_RENDER_SCALE')) { Remove-Item env:SCARLETT_RENDER_SCALE -ErrorAction SilentlyContinue }
-            $repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $exe)))
-            $play = Join-Path $repo 'scripts\play-scarlett.ps1'
-            if (Test-Path $play) {
-                Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $play, '-Game', $game, '-Console', $preset.console, '-SkipPrecompile')
-            } else {
-                Start-Process $exe -ArgumentList @('run', $gameExe, '--console', $preset.console, '--execute')
-            }
-        } else {
-            Start-Process $exe -ArgumentList @('run', $gameExe, '--console', $preset.console, '--execute')
+        $s = Read-Settings
+        if ($s.dlss -ne 'off' -and -not (Test-Dlss)) {
+            $yes = [System.Windows.MessageBox]::Show(
+                "这档要 NVIDIA 的 DLSS 文件，现在还没有。`n`n要现在下载吗？（约 70 MB）`n`n不下载就把 DLSS 设成「关」。",
+                'VIC-NV 启动器', 'YesNo', 'Question')
+            if ($yes -eq 'Yes') { $btnDlss.RaiseEvent((New-Object System.Windows.RoutedEventArgs ([System.Windows.Controls.Button]::ClickEvent))) }
+            return
         }
-        $txtStatus.Text = ('已启动：{0} / {1}' -f $engine, $preset.console)
+
+        Write-VictorySettings
+        $consoleArg = if ($s.console -eq 'series-s') { 'series-s' } else { 'series-x' }
+        $arg = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Exe "{1}" -Dlss {2}' -f $script:play, $game, $s.dlss
+        Start-Process powershell.exe -ArgumentList $arg -WorkingDirectory $script:repo
+        $txtStatus.Text = ('已启动：{0} / {1} / DLSS {2}。游戏内 F1 仍可改。' -f $consoleArg, $s.res, $s.dlss)
     } catch {
-        Show-Error ('无法启动：' + $_.Exception.Message)
+        Show-Error ('启动失败：' + $_.Exception.Message)
     }
 })
 
-# ------------------------------------------------------------ 显示
-
-Refresh-EngineBox
-Update-Note
-Update-Status
-$window.Add_ContentRendered({ Update-Status })
-
-$window.ShowDialog() | Out-Null
+Save-Cfg
+[void]$win.ShowDialog()

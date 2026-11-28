@@ -1,0 +1,27 @@
+来源与许可
+==========
+
+本压缩包带一个运行时：VIctory-NVIDIA（基于 foxhound 的 Xbox Series 兼容层）。
+
+  VIctory-NVIDIA（GPL-3.0-or-later）
+    https://github.com/trustno1-coder/VIctory-NVIDIA
+    本包里的 victory.exe 构建自提交 d12eb1b，scripts\ 下的启动脚本原样取自该仓库。
+
+  底座 foxhound（GPL-3.0-or-later）
+    https://github.com/readmet3xt-lab/foxhound
+
+  本启动器（MIT）
+    只负责拼参数并调用 engines\victory\scripts\play-nvidia.ps1，不修改运行时。
+
+NVIDIA 的文件不在包内
+---------------------
+DLSS 与插帧需要的文件属于 NVIDIA，按 NVIDIA 自己的许可分发，不能随包附带。
+第一次启动时点「准备 DLSS」，或直接运行 engines\victory\Get-NVIDIA-DLSS.cmd，
+会从 NVIDIA 官方仓库下载约 70 MB，许可见下载目录里的 *.license.txt。
+
+包内没有游戏内容
+----------------
+本包不含任何游戏文件、游戏代码、密钥或转储，也不含任何下载链接。
+你需要自己合法拥有的游戏副本，本程序只负责启动它。
+
+若你是上游作者并希望更换分发方式，开个 issue 即可，会立刻处理。

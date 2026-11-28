@@ -1,164 +1,182 @@
-# GTA VI 层启动器
+# VIC-NV 启动器
 
-> 如果它帮你少踩了几个坑，顺手点个 ⭐ 就够了 —— 不用别的，谢谢。
+> 如果它帮你少折腾几次，去给真正的作者点个 star：[VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) 和它底下的 [foxhound](https://github.com/readmet3xt-lab/foxhound)。
+> 兼容层不是我写的，这里只是把实测过的参数和踩过的坑固定下来。
 
-一个 Windows 小工具，用来启动社区的 Xbox Series 兼容层（ScarlettPort / cool_fox），运行你自己构建的运行时和你自己合法拥有的转储。
+一个 Windows 小工具，用来启动 **VIctory-NVIDIA**（基于 foxhound 的 Xbox Series 兼容层），
+运行自己构建或下载的运行时，和自己合法拥有的转储。
 
-它**不含、不下载、不破解**任何游戏内容。
-
-做这个的原因不是"双击启动"——而是把实测过的参数固化成预设，跳过那些踩过的坑。
-
-![界面说明](docs/launcher-ui-guide.png)
+**不含、不下载、不破解任何游戏内容。**
 
 ---
 
-## 一、ZIP 怎么用（三步）
+## 一、三步用起来
 
-先下载：**[最新发布包](https://github.com/halo-tom/gta6-layer-launcher/releases/latest)**（`gta6-layer-launcher-v0.1.zip`，12.3 MB）
-
-1. **把 ZIP 整个解压**到任意目录（别只从压缩包里拖出 exe，`engines` 文件夹必须跟着）
+1. **整个 ZIP 解压**到一个文件夹（别只从压缩包里拖出 `launcher.cmd`，`engines` 必须跟着）
 2. 双击 **`launcher.cmd`**
-3. 选游戏目录 → 选预设 → 点「**开始游戏**」
+3. 选游戏目录 → 选预设 → 点 **开始游戏**
 
-第一次进游戏，建议**先点一次「准备缓存」**（本机约 25 分钟）。不点也能进，只是第一次走到新区域会卡几秒到几十秒——那是管线在现编，不是死机。
+如果选的预设带 DLSS，第一次会问要不要下载 NVIDIA 的 DLSS 文件（约 70 MB，
+从 NVIDIA 官方 GitHub 拉，只下一次）。不想下就先选「原生 1440p」，那一档不需要。
 
-解压后的目录长这样：
+---
+
+## 二、三个预设
+
+| 预设 | 场景渲染 | 插帧 | 本机实测（中位） |
+|---|---|---|---|
+| **清晰 1440p**（默认） | DLSS 质量，约 960p 升到 2560×1440 | 可开 | 22.4 渲染帧 / 44 ms |
+| **流畅 1440p** | DLSS 平衡，场景再低一档 | 可开 | 16.8 渲染帧 / 77 ms（44 分钟长跑，440 个样本） |
+| **原生 1440p** | 真 2560×1440，不用 DLSS | 不可 | 21.8 渲染帧 / 46 ms |
+
+本机 = RTX 5070 Ti 16 GB + Ultra 7 265K + 31.5 GB 内存。
+帧数会随显卡、内存、场景变化，这里只是参考值。
+
+**帧数跟场景密度强相关**，同一档位实测：
+
+| 场景 draws | 帧率 |
+|---|---|
+| 3,800 | 19.6 |
+| 4,700 | 18.0 |
+| 5,600 | 15.8 |
+| 6,600 | 14.4 |
+
+所以"有时候流畅有时候卡"多半不是设置问题，是你站在什么地方。
+
+**「清晰」和「原生」怎么选**：清晰那档靠 DLSS 把 960p 拉到 1440p，能开插帧；
+原生那档是真 1440p，细节更实，但没有插帧。两者帧数接近，看你更在意细节还是顺滑。
+
+---
+
+## 三、游戏内按键
+
+| 键 | 作用 |
+|---|---|
+| **F1** | 设置菜单。插帧（OFF / 2X / 3X …）改了立刻生效；DLSS 档位、分辨率、主机档改了要重启 |
+| **F3** | 状态面板。`FPS` 是渲染帧，`FG` 是插帧后的呈现帧 |
+
+菜单里改完按 Enter 存盘（`victory-settings.txt`），下次启动会沿用。
+想回到启动器的预设，删掉那个文件即可。
+
+**插帧建议 2X。** 3X 及以上输入延迟会明显变大，会出现"画面在动、人觉得被卡住"的手感——
+帧数数字很高，实际反而不舒服。
+
+---
+
+## 四、配置要求
+
+| 项 | 要求 |
+|---|---|
+| 系统 | Windows 10 / 11（64 位）。Win10 需要微软的新版 Direct3D 12 运行时，首次启动会提示并代下（约 22 MB） |
+| 显卡 | NVIDIA RTX；插帧需要 RTX 40 系及以上 |
+| 内存 | **32 GB 起**。本机 31.5 GB 实测能跑，但进程提交量会到 32 GB 左右；开游戏前建议关掉浏览器和 Discord |
+| 硬盘 | **强烈建议 SSD。** 本机同一份游戏实测：机械盘单线程随机 256 KB 读 14.5 ms，20 并发下平均 186 ms、p95 406 ms——开车和对话时的顿挫主要来自这里。搬到 NVMe 后同一场景改善明显 |
+| 其他 | 首次启动会写入 `%LOCALAPPDATA%\victory`（缓存、存档、日志） |
+
+---
+
+## 五、已知情况（不是故障）
+
+- **换了新版本后第一跑会偏慢，要预热一次**：上游从 v2026.11.27.2 起会在新版本首次启动时
+  先跑 20 秒、自己在画面上说明、然后关掉重开一次。这是有意的——不预热的话首跑会停在 14 帧左右。
+  自己做的话，在 `engines\victory` 里执行 `target\release\victory.exe preload <游戏目录>`
+  （可中断续跑），或在游戏里按 F1 选 `PRELOAD SHADERS`。
+- **第一次走到新区域会顿一下**：管线在现编，跑过的地方以后就好。
+- **显存打满会掉贴图**：本机 16 GB，插帧开到 4X 以上时显存到过 14.2/16.3 GB，
+  人物脸部贴图会先消失。退回 2X，或切「原生 1440p」，就会恢复。
+- **内存接近上限时整机会卡**：那不是游戏掉帧，是 Windows 在换页。关掉后台程序即可。
+- **光追默认关闭**：菜单里那个 `RAY TRACING (SLOW, BROKEN)` 别开。
+- **水面/热浪相关**：有几个着色器默认被跳过（菜单里 `HEAT HAZE AND DECAL DEFRAG` = LEFT OUT），
+  这是上游的取舍，换来的是不卡。
+
+---
+
+## 六、它实际执行什么
 
 ```
-launcher.cmd                     双击这个
-launcher.ps1                     启动器本体（PowerShell，免安装）
-README.md / LICENSE / 来源与许可.txt
-engines\scarlett\...\scarlett.exe   ScarlettPort 运行时
-engines\scarlett\...\D3D12\*.dll    Direct3D 12 Agility SDK
-engines\coolfox\victory.exe         cool_fox 运行时
+powershell -File engines\victory\scripts\play-nvidia.ps1 ^
+           -Exe <你的 game_scarlett_master.exe> -Dlss <预设>
 ```
 
-> 缓存不跟着 ZIP 走，它在 `%LOCALAPPDATA%\ScarlettPort`。换机器或给别人时，记得先「准备缓存」。
+参数全部可见，没有隐藏开关。完整日志在 `%LOCALAPPDATA%\victory\logs\victory-nvidia-*.log`
+（旧版本叫 `foxhound-*.log`，两种都在同一个目录）。
 
 ---
 
-## 二、NVIDIA「AI 插帧」怎么开（强烈建议）
+## 七、目录
 
-这个标题在 PC 上只有 15–20 fps，**插帧是目前唯一能明显改善观感的免费手段**，而且实测有效：8 fps 的基础帧率插到 16 就有明显变化，20 fps 插到 40 已经算顺。
+```
+launcher.cmd                    双击这个
+launcher.ps1                    启动器本体（PowerShell + WPF，免安装）
+README.md                       本文件
+来源与许可.txt                   来源、版本、许可
+engines\victory\
+    target\release\victory.exe  运行时（从源码构建）
+    scripts\                    上游启动脚本，原样
+    LICENSE                     GPL-3.0
+```
 
-**步骤**（NVIDIA App，RTX 40/50 系都支持）：
-
-1. 打开 **NVIDIA App** → 左侧「**图形**」
-2. 切到「**程序设置**」标签
-3. 点「**添加程序**」，选中你要用的那个引擎：
-   - 用 ScarlettPort：`解压目录\engines\scarlett\engine\target\release\scarlett.exe`
-   - 用 cool_fox：`解压目录\engines\coolfox\victory.exe`
-4. 在列表里找到「**AI 插帧**」，把右边的「全局 - 关」改成「**开**」
-
-**注意三点**：
-
-- **每个 exe 分开设**。设了 `scarlett.exe` 不会作用到 `victory.exe`，反之亦然。
-- **建议全屏**（游戏中按 `F11`）。窗口化时驱动插帧常常不接管。
-- **基础帧率越低，伪影和延迟越明显**。15–20 fps 插帧是"能感觉到更顺，但快速转向会有拖影"；如果你更在意手感，就把插帧关掉，用「流畅 1080p」预设。
-
-启动器的「开始游戏」不会去改 NVIDIA 设置，插帧要自己开一次，之后按程序记住。
+**换机器 / 换目录**：整个文件夹搬走就行，缓存和存档在 `%LOCALAPPDATA%\victory`，与路径无关。
+要换成自己的构建，替换 `engines\victory\target\release\victory.exe` 即可。
 
 ---
 
-## 三、三个预设（都是本机实测）
+## 八、来源与许可
 
-参考机：RTX 5070 Ti 16 GB / Core Ultra 7 265K / 31.5 GB / Windows 11 / 机械盘
-
-| 预设 | 引擎 | 档位 | 实际渲染 | 实测 |
-|---|---|---|---|---|
-| **清晰 4K** | ScarlettPort | series-x | 1080p，由标题升到 4K | **15.8 fps / 63 ms** |
-| **流畅 1080p** | ScarlettPort | series-s | 720p，升到 1080p | **20.4 fps / 49 ms**（248 个世界样本） |
-
-> **旧引擎（cool_fox，9.1 fps）** 只在同时带 cool_fox 的完整包里出现。精简包只有一个引擎，所以只有上面两档——启动器只列出**包内确实存在**的引擎，不会用别的路径凑数。
-
-配 NVIDIA 插帧后的观感：清晰 4K ≈ 31 帧呈现，流畅 1080p ≈ 40 帧呈现。
-
----
-
-## 四、准备缓存（为什么第一次要等）
-
-运行时需要先把标题的着色器翻译好、管线建好，否则每次走到新区域都要现编：
-
-- 着色器：26,084 条（本机缓存 1.72 GB）
-- 管线：**83,565 条**（本机 warm 用了 22 分 30 秒，其中 32 条失败）
-
-「准备缓存」会在一个独立窗口里跑这两步，**可以随时关掉，下次接着做**（已完成的不会重来）。
-
----
-
-## 五、它不做什么
-
-- 不提供游戏文件、密钥、转储或下载链接
-- 不打包、不下载引擎二进制（ZIP 里带的是别人按 GPL 构建的成品，来源写在 `来源与许可.txt`）
-- 不修改游戏存档和画质设置
-
----
-
-## 六、Windows 10 和 Windows 11 的差别
-
-两个系统能跑，但 **Windows 10 需要 Agility SDK**，包内已经带好了：
-
-| | Windows 11 | Windows 10 |
+| 内容 | 来源 | 许可 |
 |---|---|---|
-| 系统自带的 Direct3D 12 | 较新，含 Shader Model 6.6、mesh shader、直接索引描述符堆 | **只到 Shader Model 6.5**，遇到某些 root signature 标志（`c00`/`c01`）会直接拒绝 |
-| 因此 | 直接能跑 | 必须用应用本地的 `D3D12Core.dll`，也就是 Agility SDK |
+| 运行时 `victory.exe` 与 `scripts\` | [trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) | GPL-3.0-or-later |
+| 底座 | [readmet3xt-lab/foxhound](https://github.com/readmet3xt-lab/foxhound) | GPL-3.0-or-later |
+| 启动器 `launcher.ps1` | 本项目 | MIT |
 
-包内的处理：
+NVIDIA 的 DLSS / Streamline 文件**没有**打包在内：它们由 `Get-NVIDIA-DLSS.cmd`
+从 NVIDIA 官方仓库按需下载，许可见下载目录里的 `*.license.txt`。
 
-```
-engines\scarlett\engine\target\release\D3D12\D3D12Core.dll    ← ScarlettPort 用
-engines\coolfox\D3D12\D3D12Core.dll                           ← cool_fox 用
-```
-
-两个运行时都会**先找 exe 旁边的 `D3D12\` 目录**，找不到才用系统的。所以：
-
-- **Win11**：无视这些文件，用系统的就行
-- **Win10**：靠这两个文件才能建出设备；如果把 exe 单独挪到别处，记得把 `D3D12\` 一起带走
-
-自己构建时：ScarlettPort 的 `setup-scarlett.ps1` 会自动下载 Agility SDK；cool_fox 需要手动放 `D3D12Core.dll`（上游 `docs/` 里有说明）。
-
-还有一个实际差异：Windows 10 上 NVIDIA 驱动版本普遍更老，`SCARLETT_*` 里跟管线缓存相关的行为可能不同——遇到怪问题先看是不是驱动太旧。
+本启动器只负责拼参数、调用上游脚本，不修改运行时。
+若你是上游作者并希望更换分发方式，开个 issue 即可，会立刻处理。
 
 ---
 
-## 七、自己构建运行时（可选）
+## 九、常见问题
 
-ScarlettPort：
+### 提示 `launcher.ps1 is missing next to launcher.cmd`
 
-```powershell
-git clone https://github.com/ZigZagBoi1/ScarlettPort
-cd ScarlettPort
-.\scripts\setup-scarlett.ps1 -SkipPrecompile
+意思是：**正在运行的这个 `launcher.cmd` 旁边没有 `launcher.ps1`**。三个常见原因：
+
+1. **从压缩包窗口里直接双击**
+   360压缩 / WinRAR / Windows 自带的 ZIP 视图，会把你双击的那**一个**文件解到临时目录再运行。
+   那样目录里只有 `launcher.cmd`，当然找不到另一个。
+   → 先「解压到…」，再从解压出来的文件夹里双击 `launcher.cmd`。
+
+2. **安全软件把 `.ps1` 改名或隔离了**
+   有些防护会拦 PowerShell 脚本。
+   → 看看文件夹里有没有一个叫 `launcher`（没有扩展名）或者别的 `.ps1`。
+   启动器会自动使用同目录里唯一的那一个 `.ps1`，所以被改名的也能跑；
+   被隔离的话，从隔离区恢复，或者重新解压一次。
+
+3. **只解压了一半**，或者解压过程被中断。
+
+新版 `launcher.cmd` 在找不到脚本时，会把「它自己在哪个目录」「那个目录里有什么」直接打印出来。
+还是不行的话，把那个窗口截图发过来，一看就知道缺什么。
+
+### 双击后闪一下就没了
+
+`launcher.cmd` 打开的是 PowerShell 窗口 + 图形界面。
+如果窗口立刻消失，说明 PowerShell 那一步就失败了（多数是执行策略或安全软件）。
+在那个文件夹里按住 Shift 右键 →「在此处打开 PowerShell 窗口」，执行：
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File .\launcher.ps1
 ```
 
-cool_fox：
+报错信息会留在窗口里。
 
-```powershell
-git clone https://github.com/DoubleGhosty/cool_fox
-cd cool_fox
-cargo build --release -p victory
-```
+### 游戏能起，但一直停在「按 A」
 
-然后在启动器里用「浏览…」指向 `engine\target\release\scarlett.exe` 或 `target\release\victory.exe`。
+那是游戏自己的标题画面，按一次 A 就进。启动器不参与这一步。
 
----
+### 提示显卡 / 显存不足
 
-## 八、实测得到的几条结论（写进预设的原因）
+这层对显存比较敏感。插帧开到 4X 以上，16 GB 卡会顶到 14 GB 以上，
+表现为人物脸部贴图消失。退回 2X，或改用「原生 1440p」。
 
-- 标题自己的上采样器默认把输出乘 **2/3**：4K 输出实际渲染 1440p，1080p 输出实际渲染 **720p**。这就是"1080p 看起来糊"的根因。
-- 把这个缩放强制设成 **1.0 会让标题崩溃**（两个引擎都崩）；**0.5 安全**，也就是「清晰 4K」预设：4K 输出、1080p 渲染。
-- 把**输出尺寸**从 4K 改成 1440p 或 1080p 也会崩，所以启动器不提供那个选项。
-- 帧率主要由内存流量决定，不是分辨率：4K 输出下，1440p 渲染和 1080p 渲染只差 9 ms；而把输出降到 1080p 省下的比这更多。
-- 没有预热管线时，第一次进新区域会丢 draw 并卡几秒。跑一次「准备缓存」能明显减少这两种情况。
-
----
-
-## 九、后续计划
-
-- 读取上次运行的 `frames.csv`，在窗口里直接显示中位数和 1% low
-- 检查上游是否有新版本（只提示，不自动下载）
-- 一键导出测量报告，便于给上游提 issue
-
-## 许可
-
-MIT。它启动的运行时是 GPL-3.0-or-later，各自保留原许可；本启动器不含它们的代码。
