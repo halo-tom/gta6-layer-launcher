@@ -1,11 +1,11 @@
 来源与许可
-==========
 
 本压缩包带一个运行时：VIctory-NVIDIA（基于 foxhound 的 Xbox Series 兼容层）。
 
   VIctory-NVIDIA（GPL-3.0-or-later）
     https://github.com/trustno1-coder/VIctory-NVIDIA
-    本包里的 victory.exe 构建自提交 d12eb1b，scripts\ 下的启动脚本原样取自该仓库。
+    本包里的 victory.exe 构建自提交 63b902f 加一处本地补丁
+    （管线等待上限 VICTORY_PIPELINE_WAIT_CAP_MS），scripts\ 下的启动脚本原样取自该仓库。
 
   底座 foxhound（GPL-3.0-or-later）
     https://github.com/readmet3xt-lab/foxhound
@@ -13,11 +13,27 @@
   本启动器（MIT）
     只负责拼参数并调用 engines\victory\scripts\play-nvidia.ps1，不修改运行时。
 
-NVIDIA 的文件不在包内
----------------------
-DLSS 与插帧需要的文件属于 NVIDIA，按 NVIDIA 自己的许可分发，不能随包附带。
-第一次启动时点「准备 DLSS」，或直接运行 engines\victory\Get-NVIDIA-DLSS.cmd，
-会从 NVIDIA 官方仓库下载约 70 MB，许可见下载目录里的 *.license.txt。
+NVIDIA 的文件（本包已附带）
+--------------------------
+路径：engines\victory\nvidia-sdk\Streamline\bin\x64\
+
+  nvngx_dlss.dll            深度学习超分
+  nvngx_dlssg.dll           帧生成
+  sl.*.dll                  NVIDIA Streamline
+  *.license.txt             各自的许可（务必保留）
+
+来源：github.com/NVIDIA-RTX/Streamline 的 v2.14.16 发布包。
+
+它们按 NVIDIA RTX SDKs License 随本应用以二进制形式分发：
+该许可允许「将 SDK 内的软件以目标码形式并入一个软件应用分发」，
+要求应用本身有超出 SDK 的实质功能（本启动器提供预设、配置、管线预热、状态检测），
+并随附许可文件（即上面那几份 *.license.txt）。NVIDIA 未对本项目背书。
+
+AMD 的 FSR 3 文件（本包未附带）
+------------------------------
+RTX 20/30 系和 AMD 显卡的插帧需要 AMD FidelityFX 的文件，约 30 MB，
+按 AMD 自己的许可从 AMD 官方仓库获取，不随包分发。
+启动器右侧有「下载 FSR 3」按钮，会调用 engines\victory\Get-AMD-FSR.cmd 下载。
 
 包内没有游戏内容
 ----------------

@@ -14,24 +14,24 @@ $script:version = 'v0.4'
 # ---------- 设备预设 ----------
 $script:presets = @(
     [pscustomobject]@{
-        Name='大显存 · 画质'; Note='16 GB+'; Desc='5070 Ti / 9070 XT / 4080｜DLSS 质量，插帧关'
+        Name='大显存 · 画质'; Note='16 GB+'; Desc='5070 Ti / 9070 XT / 4080｜DLSS 质量 1706×960，插帧关'
         Console='series-x'; ResX='1440'; ResS='720'; Dlss='quality'; Model='k'
-        Fg='0'; FgType='auto'; Fps='1000'; Ambient='0.8'; Spec=''; Air='1'; Room='86'
+        Fg='0'; FgType='auto'; Fps='1000'; Ambient='0.8'; Spec=''; Air='1'; Room='86'; Ready='1'
     }
     [pscustomobject]@{
-        Name='中显存 · 均衡'; Note='12 GB'; Desc='4070 / 4070 S｜DLSS 平衡 + 插帧 2X'
+        Name='原生 1440p'; Note='最清晰'; Desc='16 GB+｜DLAA 不放大，场景就是 2560×1440'
+        Console='series-x'; ResX='1440'; ResS='720'; Dlss='dlaa'; Model='k'
+        Fg='0'; FgType='auto'; Fps='1000'; Ambient='0.8'; Spec=''; Air='1'; Room='86'; Ready='1'
+    }
+    [pscustomobject]@{
+        Name='中显存 · 均衡'; Note='12 GB'; Desc='4070 / 4070 S｜DLSS 平衡 1484×835 + 插帧 2X'
         Console='series-x'; ResX='1440'; ResS='720'; Dlss='balanced'; Model='k'
-        Fg='2'; FgType='auto'; Fps='1000'; Ambient='0.8'; Spec=''; Air='1'; Room='80'
+        Fg='2'; FgType='auto'; Fps='1000'; Ambient='0.8'; Spec=''; Air='1'; Room='80'; Ready='1'
     }
     [pscustomobject]@{
-        Name='小显存 · 帧数'; Note='8 GB'; Desc='4060 / 3060 Ti｜场景 720p，插帧关（省显存）'
+        Name='小显存 / 弱机'; Note='8 GB 及以下'; Desc='4060 / 3060 Ti / 核显｜720p + 纹理池 64%，插帧关'
         Console='series-x'; ResX='1440'; ResS='720'; Dlss='performance'; Model=''
-        Fg='0'; FgType='auto'; Fps='1000'; Ambient='0.5'; Spec=''; Air='1'; Room='70'
-    }
-    [pscustomobject]@{
-        Name='弱机 / 核显'; Note='6 GB 及以下'; Desc='最低画质保底能跑｜720p，纹理池最小'
-        Console='series-x'; ResX='1440'; ResS='720'; Dlss='performance'; Model=''
-        Fg='0'; FgType='auto'; Fps='1000'; Ambient='0.5'; Spec=''; Air='1'; Room='64'
+        Fg='0'; FgType='auto'; Fps='1000'; Ambient='0.5'; Spec=''; Air='1'; Room='64'; Ready='0'
     }
 )
 
@@ -46,6 +46,36 @@ $xaml = @'
         Background="#0B0C0F" FontFamily="Microsoft YaHei UI" FontSize="13"
         UseLayoutRounding="True" SnapsToDevicePixels="True">
   <Window.Resources>
+
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="#1A1D23"/>
+      <Setter Property="Foreground" Value="#D6DAE2"/>
+      <Setter Property="BorderBrush" Value="#24272E"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="bd" Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="5">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Margin="{TemplateBinding Padding}"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="bd" Property="Background" Value="#23272F"/>
+                <Setter TargetName="bd" Property="BorderBrush" Value="#3A3F49"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="bd" Property="Background" Value="#12141A"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="bd" Property="Opacity" Value="0.5"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style TargetType="ComboBox">
       <Setter Property="Height" Value="28"/>
       <Setter Property="Background" Value="#0B0C0F"/>
@@ -245,12 +275,15 @@ $xaml = @'
         <Border Grid.Row="2" Margin="0,0,0,10" Background="#12140F" BorderBrush="#2A3A14" BorderThickness="1"
                 CornerRadius="7" Padding="14,11">
           <StackPanel>
-            <TextBlock Text="按显卡选一排就行" FontSize="12" FontWeight="SemiBold" Foreground="#C6FF3D"/>
-            <TextBlock Margin="0,5,0,0" FontSize="11.5" Foreground="#9AA0AA" TextWrapping="Wrap" LineHeight="18"
-                       Text="16 GB 以上选「大显存」，12 GB 选「中显存」，8 GB 选「小显存」，更弱选最后一档。"/>
-            <TextBlock Margin="0,1,0,0" FontSize="11.5" Foreground="#8A8F99" TextWrapping="Wrap" LineHeight="18"
-                       Text="插帧要多占 1.5–2 GB 显存，所以 8 GB 及以下反而建议关掉、只降分辨率。"/>
-          </StackPanel>
+            <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="#FFB25E"
+                       Text="① 先点一次「准备缓存」——这一步比选哪档都重要"/>
+            <TextBlock Margin="0,4,0,0" FontSize="11.5" Foreground="#9AA0AA" TextWrapping="Wrap" LineHeight="17"
+                       Text="标题总共会创建约 89,000 条管线，没预热时每条都要现编：进新区域会顿 0.2–3 秒（实测 dropped 冲到 2,748 个 draw、单帧 250 ms）。预热一次 20–30 分钟，可中断续跑，之后就不再编译。"/>
+            <TextBlock Margin="0,6,0,0" FontSize="12" FontWeight="SemiBold" Foreground="#C6FF3D"
+                       Text="② 再按显存选一排预设"/>
+            <TextBlock Margin="0,3,0,0" FontSize="11.5" Foreground="#8A8F99" TextWrapping="Wrap" LineHeight="17"
+                       Text="16 GB 以上选「大显存」或「原生 1440p」，12 GB 选「中显存」，8 GB 及以下选最后一档。"/>
+        </StackPanel>
         </Border>
 
         <Border Grid.Row="3" Background="#101216" BorderBrush="#24272E" BorderThickness="1"
@@ -382,6 +415,17 @@ $xaml = @'
           <Button x:Name="btnLogs" Content="打开日志目录" Height="34" FontSize="12" Margin="0,8,0,0"
                   Background="#1A1D23" Foreground="#D6DAE2" BorderBrush="#24272E"/>
 
+          <Border x:Name="taskBox" Margin="0,16,0,0" Visibility="Collapsed">
+            <StackPanel>
+              <TextBlock x:Name="txtTask" FontSize="12" FontWeight="SemiBold" Foreground="#FFB25E" Text="准备缓存"/>
+              <ProgressBar x:Name="prgTask" Height="7" Margin="0,7,0,0" Minimum="0" Maximum="100"
+                           Background="#1A1D23" BorderBrush="#24272E" BorderThickness="1"
+                           Foreground="#FF7A1A"/>
+              <TextBlock x:Name="txtTaskDetail" FontSize="11" Foreground="#8E94A0" Margin="0,6,0,0"
+                         TextWrapping="Wrap" Text=""/>
+            </StackPanel>
+          </Border>
+
           <TextBlock Text="游戏内 F1 仍可临时改；F3 看帧数。" FontSize="11" Foreground="#6E7480"
                      TextWrapping="Wrap" LineHeight="17" Margin="0,12,0,0"/>
         </StackPanel>
@@ -414,7 +458,7 @@ $xaml = @'
 
 $win = [Windows.Markup.XamlReader]::Parse($xaml)
 foreach ($n in 'txtVersion','txtGame','btnBrowse','lstPresets','cmbConsole','cmbRes','cmbDlss','cmbFg','cmbFgType',
-               'cmbFps','cmbAmbient','cmbSpec','cmbAir','cmbModel','btnPlay','btnPrep','btnDlss','btnFsr','btnLogs',
+               'cmbFps','cmbAmbient','cmbSpec','cmbAir','cmbModel','btnPlay','btnPrep','btnDlss','btnFsr','btnLogs','taskBox','txtTask','prgTask','txtTaskDetail',
                'txtStatus','valEngine','valWarm','valDlss','valExpect',
                'chipGame','chipGameText','chipExe','chipExeText','chipDlss','chipDlssText','chipWarm','chipWarmText',
                'bannerBox') {
@@ -579,6 +623,7 @@ function Apply-Preset($p) {
     Select-Tag $cmbSpec $p.Spec
     Select-Tag $cmbAir $p.Air
     $script:presetRoom = $p.Room
+    $script:presetReady = $p.Ready
 }
 
 function Update-ResItems {
@@ -706,7 +751,10 @@ $btnDlss.Add_Click({
     $cmd = Join-Path $script:repo 'Get-NVIDIA-DLSS.cmd'
     if (-not (Test-Path $cmd)) { Show-Error "找不到 Get-NVIDIA-DLSS.cmd：`n$($script:repo)"; return }
     Start-Process cmd.exe -ArgumentList ('/c ""{0}""' -f $cmd) -WorkingDirectory $script:repo
-    $txtStatus.Text = '正在下载 NVIDIA 的 DLSS 文件（约 70 MB）。'
+    $script:taskTarget = Join-Path $script:repo 'nvidia-sdk'
+    Start-TaskBox 'dlss' '下载 DLSS 文件（约 70 MB）' '正在下载…'
+    $prgTask.IsIndeterminate = $true
+    $txtStatus.Text = '正在下载 NVIDIA 的 DLSS 文件。'
 })
 
 $btnFsr.Add_Click({
@@ -717,8 +765,72 @@ $btnFsr.Add_Click({
     $cmd = Join-Path $script:repo 'Get-AMD-FSR.cmd'
     if (-not (Test-Path $cmd)) { Show-Error "找不到 Get-AMD-FSR.cmd：`n$($script:repo)"; return }
     Start-Process cmd.exe -ArgumentList ('/c ""{0}""' -f $cmd) -WorkingDirectory $script:repo
-    $txtStatus.Text = '正在下载 AMD 的 FSR 3 文件（约 30 MB）。RTX 20/30 和 AMD 卡插帧要用它。'
+    $script:taskTarget = Join-Path $script:repo 'amd-sdk'
+    Start-TaskBox 'fsr' '下载 FSR 3 文件（约 30 MB）' '正在下载…'
+    $prgTask.IsIndeterminate = $true
+    $txtStatus.Text = '正在下载 AMD 的 FSR 3 文件。'
 })
+
+$script:taskKind = ''
+$script:taskProc = $null
+$script:taskLog = ''
+$script:taskTarget = ''
+
+$timer = New-Object System.Windows.Threading.DispatcherTimer
+$timer.Interval = [TimeSpan]::FromMilliseconds(800)
+$timer.Add_Tick({
+    if (-not $script:taskKind) { return }
+    try {
+        if ($script:taskKind -eq 'preload') {
+            if (Test-Path $script:taskLog) {
+                $line = Get-Content $script:taskLog -Tail 200 -ErrorAction SilentlyContinue |
+                        Where-Object { $_ -match '(\d+)\s+of\s+(\d+)' } | Select-Object -Last 1
+                if ($line -and $line -match '(\d+)\s+of\s+(\d+)') {
+                    $done = [int]$Matches[1]; $all = [int]$Matches[2]
+                    $prgTask.Maximum = $all
+                    $prgTask.Value = $done
+                    $txtTaskDetail.Text = ('{0:N0} / {1:N0} 条管线（{2:N0}%）' -f $done, $all, (100 * $done / $all))
+                }
+            }
+            if (-not (Get-Process -Id $script:taskProc.Id -ErrorAction SilentlyContinue)) {
+                $prgTask.Maximum = 100; $prgTask.Value = 100
+                $txtTaskDetail.Text = '完成。之后进游戏不会再现编管线。'
+                $txtStatus.Text = '管线预热完成：' + ('{0:N0} 条' -f $prgTask.Maximum) + '。'
+                $script:taskKind = ''
+                Update-State
+            }
+        } else {
+            $ok = switch ($script:taskKind) {
+                'dlss' { Test-Dlss }
+                'fsr'  { Test-Fsr }
+                default { $false }
+            }
+            if ($ok) {
+                $prgTask.IsIndeterminate = $false
+                $prgTask.Maximum = 100; $prgTask.Value = 100
+                $txtTaskDetail.Text = '完成。'
+                $txtStatus.Text = '下载完成。'
+                $script:taskKind = ''
+                Update-State
+            } elseif ($script:taskTarget -and (Test-Path $script:taskTarget)) {
+                $mb = [math]::Round((Get-ChildItem $script:taskTarget -Recurse -File -ErrorAction SilentlyContinue |
+                      Measure-Object Length -Sum).Sum / 1MB, 1)
+                $txtTaskDetail.Text = ('已下载 {0:N1} MB' -f $mb)
+            }
+        }
+    } catch { }
+})
+$timer.Start()
+
+function Start-TaskBox([string]$kind, [string]$title, [string]$detail) {
+    $script:taskKind = $kind
+    $taskBox.Visibility = 'Visible'
+    $txtTask.Text = $title
+    $prgTask.IsIndeterminate = $false
+    $prgTask.Maximum = 100
+    $prgTask.Value = 0
+    $txtTaskDetail.Text = $detail
+}
 
 $btnPrep.Add_Click({
     $game = $txtGame.Text.Trim()
@@ -729,8 +841,14 @@ $btnPrep.Add_Click({
         "会把标题的 88,000 多条管线全部预建好（约 20-30 分钟，可随时关掉，下次接着跑）。`n`n现在开始吗？",
         'VIC-NV 启动器', 'YesNo', 'Question')
     if ($ok -ne 'Yes') { return }
-    Start-Process $engine -ArgumentList @('preload', $game)
-    $txtStatus.Text = '正在预热管线：会开一个黑窗口，跑完自动关。期间别启动游戏。'
+    $log = Join-Path $env:TEMP 'vicnv-preload.log'
+    if (Test-Path $log) { Remove-Item $log -Force -ErrorAction SilentlyContinue }
+    $script:taskLog = $log
+    $script:taskProc = Start-Process $engine -ArgumentList @('preload', $game) -PassThru `
+        -RedirectStandardOutput $log -RedirectStandardError (Join-Path $env:TEMP 'vicnv-preload.err') `
+        -WindowStyle Hidden
+    Start-TaskBox 'preload' '准备缓存：正在编译管线' '启动中…'
+    $txtStatus.Text = '正在预热管线，进度见右上。期间不要启动游戏。'
 })
 
 $btnPlay.Add_Click({
@@ -752,7 +870,9 @@ $btnPlay.Add_Click({
 
         Write-VictorySettings
         $consoleArg = if ($s.console -eq 'series-s') { 'series-s' } else { 'series-x' }
-        $arg = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Exe "{1}" -Dlss {2}' -f $script:play, $game, $s.dlss
+        $extra = ''
+        if ($script:presetReady -eq '1') { $extra = ' -FrameGenReady' }
+        $arg = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Exe "{1}" -Dlss {2}{3}' -f $script:play, $game, $s.dlss, $extra
         Start-Process powershell.exe -ArgumentList $arg -WorkingDirectory $script:repo
         $txtStatus.Text = ('已启动：{0} / {1} / DLSS {2}。游戏内 F1 仍可改。' -f $consoleArg, $s.res, $s.dlss)
     } catch {
