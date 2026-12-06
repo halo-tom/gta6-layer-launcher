@@ -284,14 +284,14 @@ $xaml = @'
               <Setter.Value>
                 <ControlTemplate TargetType="ComboBoxItem">
                   <Border x:Name="b" Background="Transparent" Padding="{TemplateBinding Padding}">
-                    <TextBlock Text="{Binding}" Foreground="{TemplateBinding Foreground}" FontSize="13"/>
+                    <TextBlock x:Name="txt" Text="{TemplateBinding Content}" Foreground="#FFFFFF" FontSize="13" TextTrimming="CharacterEllipsis"/>
                   </Border>
                   <ControlTemplate.Triggers>
                     <Trigger Property="IsHighlighted" Value="True">
                       <Setter TargetName="b" Property="Background" Value="#232833"/>
                     </Trigger>
                     <Trigger Property="IsSelected" Value="True">
-                      <Setter Property="Foreground" Value="#C6FF3D"/>
+                      <Setter TargetName="txt" Property="Foreground" Value="#C6FF3D"/>
                     </Trigger>
                   </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -325,9 +325,9 @@ $xaml = @'
               </ToggleButton>
               <Popup x:Name="pp" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True"
                      Focusable="False" PopupAnimation="Fade">
-                <Border Background="#171A20" BorderBrush="#2C313A" BorderThickness="1" CornerRadius="8" Margin="0,4,0,0"
-                        MinWidth="220">
-                  <ScrollViewer MaxHeight="280"><ItemsPresenter/></ScrollViewer>
+                <Border Background="#171A20" BorderBrush="#2C313A" BorderThickness="1" CornerRadius="8" Margin="0,4,0,0" Padding="0,4,0,4"
+                        MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
+                  <ScrollViewer MaxHeight="300" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter/></ScrollViewer>
                 </Border>
               </Popup>
             </Grid>
@@ -586,6 +586,7 @@ $xaml = @'
 
         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
           <Button x:Name="btnLogs" Content="日志" Margin="0,0,8,0"/>
+          <Button x:Name="btnKill" Content="结束游戏" Margin="0,0,8,0" IsEnabled="False" ToolTip="关掉窗口后 larp.exe 可能还在跑，用这个结束"/> 
           <Button x:Name="btnPrep" Content="准备缓存" Margin="0,0,8,0" ToolTip="LARP_PRELOAD=1，把之前玩过用到的管线补齐后自己退出"/>
           <Button x:Name="btnPlay" Content="开始游戏" Style="{StaticResource Primary}"/>
         </StackPanel>
@@ -598,7 +599,7 @@ $xaml = @'
 $win = [Windows.Markup.XamlReader]::Parse($xaml)
 $script:ui = @{}
 foreach ($n in 'txtVer','txtGpu','txtGame','txtRoot','btnBrowse','btnRoot','txtNote','txtDirty','dotDirty','btnSavePreset',
-               'txtStatus','txtSub','btnPlay','btnPrep','btnLogs','btnHeap','prg','prgBox','txtProgLeft','txtProgRight','txtProgSub','bannerBox') {
+               'txtStatus','txtSub','btnPlay','btnPrep','btnLogs','btnKill','btnHeap','prg','prgBox','txtProgLeft','txtProgRight','txtProgSub','bannerBox') {
     $script:ui[$n] = $win.FindName($n)
 }
 foreach ($k in $script:fields.Keys) { $script:ui["cb_$k"] = $win.FindName("cb_$k") }
@@ -807,6 +808,7 @@ function Set-Busy([bool]$busy) {
     $script:ui.btnBrowse.IsEnabled = -not $busy
     $script:ui.btnRoot.IsEnabled = -not $busy
     $script:ui.btnHeap.IsEnabled = -not $busy
+    $script:ui.btnKill.IsEnabled = $busy
 }
 
 function Start-Run([switch]$Prewarm) {
@@ -932,8 +934,10 @@ function Update-Live {
         }
         $script:busyKind = ''
     } elseif ($running) {
-        if (-not $script:logFile -or -not (Test-Path $script:logFile)) { return }
-        $tail = Get-Content $script:logFile -Tail 40 -Encoding UTF8 -ErrorAction SilentlyContinue
+        # larp 的帧率行写在 stderr（*.log.err），不是 stdout
+        $src = if ($script:logFile -and (Test-Path "$($script:logFile).err")) { "$($script:logFile).err" } else { $script:logFile }
+        if (-not $src -or -not (Test-Path $src)) { return }
+        $tail = Get-Content $src -Tail 60 -Encoding UTF8 -ErrorAction SilentlyContinue
         if (-not $tail) { return }
         $m = $null; $mLine = ''
         foreach ($l in $tail) {
@@ -947,6 +951,15 @@ function Update-Live {
             $script:ui.txtStatus.Text = "运行中 · $($m.Groups[1].Value) fps · $($m.Groups[2].Value) ms$dText"
             $script:ui.txtStatus.Foreground = '#C6FF3D'
         }
+        # 窗口关了但进程还活着：Alt+F4 之后就是这样
+        try {
+            $script:proc.Refresh()
+            if ($script:proc.MainWindowHandle -ne 0) { $script:sawWindow = $true }
+            elseif ($script:sawWindow) {
+                $script:ui.txtStatus.Text = '窗口已关闭 · 进程还在跑，点「结束游戏」'
+                $script:ui.txtStatus.Foreground = '#FFB25E'
+            }
+        } catch { }
     }
 }
 
@@ -972,7 +985,7 @@ function Get-VersionText {
     $f = Join-Path (Get-Root) 'BUILD.txt'
     if (Test-Path $f) {
         $l = (Get-Content $f -TotalCount 1).Trim()
-        if ($l -match '(larp v[\d.]+)') { return $Matches[1] }
+        if ($l -match '(?i)(larp v[\d.]+)') { return $Matches[1] }
     }
     return 'larp'
 }
@@ -1028,6 +1041,16 @@ $script:ui.btnSavePreset.Add_Click({
 $script:ui.btnPlay.Add_Click({ Start-Run })
 $script:ui.btnPrep.Add_Click({ Start-Run -Prewarm })
 
+$script:ui.btnKill.Add_Click({
+    if (-not $script:proc) { return }
+    try { $script:proc.Refresh(); if ($script:proc.HasExited) { return } } catch { return }
+    $r = [System.Windows.MessageBox]::Show('结束 larp.exe？游戏里没保存的进度会丢。', 'GTA VI 启动器', 'YesNo', 'Question')
+    if ($r -ne 'Yes') { return }
+    try { Stop-Process -Id $script:proc.Id -Force -ErrorAction Stop } catch { }
+    $script:ui.txtStatus.Text = '已结束进程'
+    $script:ui.txtStatus.Foreground = '#8E94A0'
+})
+
 $script:ui.btnLogs.Add_Click({
     $dir = Join-Path (Get-Root) 'logs'
     if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
@@ -1080,7 +1103,18 @@ $timer.Interval = [TimeSpan]::FromSeconds(1.5)
 $timer.Add_Tick({ Update-Live })
 $timer.Start()
 
-$win.Add_Closing({ Save-Cfg })
+$win.Add_Closing({
+    if ($script:proc) {
+        try {
+            $script:proc.Refresh()
+            if (-not $script:proc.HasExited) {
+                $r = [System.Windows.MessageBox]::Show("larp.exe 还在跑（Alt+F4 只关窗口，进程不会自己退）。`n`n要一起结束它吗？", 'GTA VI 启动器', 'YesNo', 'Question')
+                if ($r -eq 'Yes') { Stop-Process -Id $script:proc.Id -Force -ErrorAction SilentlyContinue }
+            }
+        } catch { }
+    }
+    Save-Cfg
+})
 
 # 选中上次的预设
 $sel = $script:ui["pr_$($script:cfg.selected)"]
