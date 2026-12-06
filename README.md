@@ -14,11 +14,13 @@ larp 有 30 多个环境变量和一百多项 `settings.ini` 开关，散在文�
 
 ## 一、三步用起来
 
-1. **先下 larp**：到 [larp 的 Release](https://github.com/gamingwithhomie/larp/releases) 下 `larp-v1.1.7-windows-nvidia-FULL.zip`（约 126 MB；AMD 显卡下 `-amd` 那版），解压，得到 `Larp\` 文件夹。
+1. **先下 larp**：到 [larp 的 Release](https://github.com/gamingwithhomie/larp/releases) 下最新的 `windows-nvidia-FULL.zip`（写这份时是 v1.1.11，约 126 MB；AMD 显卡下 `-amd` 那版），解压，得到 `Larp\` 文件夹。
 2. **把本压缩包解压到 `Larp\` 旁边**（推荐，启动器会自己找到），或者任意位置。
 3. 双击 **`launcher.cmd`**。第一次会问两件事：Larp 文件夹（里面有 `bin\larp.exe`）、游戏目录（里面有 `game_scarlett_master.exe`）。之后就记住了。
 
 启动器找引擎的顺序：上次记的路径 → `.\Larp` → `..\Larp` → `..\larp-pkg\Larp` → 弹窗让你选。
+
+**已经装过旧版**：下 `windows-nvidia-UPDATE.zip`（约 16 MB）覆盖到 `Larp\` 里就行。从 v1.1.7 往上，官方写明**着色器/管线缓存不用重编**，存档和设置也都在。
 
 ---
 
@@ -69,7 +71,7 @@ larp 有 30 多个环境变量和一百多项 `settings.ini` 开关，散在文�
 
 larp 的做法是：把游戏先按在标题画面，用多线程在后台把它们编完。所以：
 
-1. **第一次**点「开始游戏」，到标题画面**别动**，等它编（F9 面板有进度，界面上也能看到缓存条数在涨）。这台机器首次大约 40 分钟到一个多小时，20 核 32 GB 会自动开 12 个 worker。
+1. **第一次**点「开始游戏」，到标题画面**别动**，等它编（F9 面板有进度，界面上也能看到缓存条数在涨）。20 核 32 GB 会自动开 12 个 worker。
 2. 编完再进世界玩一会儿。
 3. 回来点 **「准备缓存」**。它跑的是 `LARP_PRELOAD=1`：把之前玩到用过的管线补齐、落盘，跑完自己退出。**有进度条**：
 
@@ -88,7 +90,7 @@ larp 的做法是：把游戏先按在标题画面，用多线程在后台把它
 | 进新区域被丢掉的 draw | 2,748 个 | 150 个左右 |
 | 最慢的单帧 | 250 ms | 71 ms |
 
-缓存放在 `Larp\cache\`，约 3.5 GB。**换驱动版本、换 larp 版本，缓存会作废重编**（v1.1.6/1.1.7 就因为这个要求重编一次）。
+缓存放在 `Larp\cache\`，几 GB。**v1.1.7 以后换版本不用重编**（官方从 v1.1.7 到 v1.1.11 都标了 shader cache NONE）；v1.1.6 之前那几次因为翻译器改了才要重编。
 
 ---
 
@@ -121,6 +123,8 @@ RTX 5070 Ti 16 GB + Ultra 7 265K + 32 GB，Series X，4K 输出，DLSS 质量／
 
 **别在 F10 里改 Output Resolution**，那会崩。要改就用启动器的「输出分辨率」，启动时生效。
 
+**Alt+F4 只关窗口，larp.exe 不会退**（日志里是 `Present did not plainly succeed 0x087A0001`，游戏线程还在跑）。用启动器右下角的「结束游戏」，或者关启动器时选「一起结束」。
+
 ---
 
 ## 七、几个坑
@@ -133,7 +137,7 @@ RTX 5070 Ti 16 GB + Ultra 7 265K + 32 GB，Series X，4K 输出，DLSS 质量／
 
 **没有声音** — 退出时日志里如果写 `runs without sound`，说明它没找到可用的音频输出。换一下 Windows 默认播放设备再启动。
 
-**进新区域还是有一下长顿（几百毫秒）** — 那是流式加载在读盘，预热管不了。放 SSD、或者把流送预算调低一点会好一些。
+**进城区整段冻结 2–5 秒** — 这是已知的未修问题，见 [issue #889](https://github.com/gamingwithhomie/larp/issues/889)（同款 5070 Ti、32 GB，2.4–3.1 秒，且 `0 pipelines being made`）和 [#390](https://github.com/gamingwithhomie/larp/issues/390)。v1.1.8 修了一处「阻塞 5 秒的 GPU 排空」，v1.1.11 又加了 `drawn-pipelines.txt` 让实际画过的管线常驻，但维护者自己也说 2.4–2.7 秒那批「可能另有原因」，还在查。
 
 ---
 
@@ -145,16 +149,16 @@ RTX 5070 Ti 16 GB + Ultra 7 265K + 32 GB，Series X，4K 输出，DLSS 质量／
 - 它只做三件事：设 `LARP_*` 环境变量、写 `settings.ini` 的 17 项画质、`Start-Process` 起 `bin\larp.exe`
 - 唯一弹 UAC 的地方是「显存堆」那个按钮
 
-引擎（larp）怎么核对，v1.1.7 Windows NVIDIA 版：
+引擎（larp）怎么核对：**以官方 Release 页面写的 `bin\larp.exe` SHA-256 为准**，对得上才说明没被替换过。写这份时核对的是 v1.1.11：
 
 ```
 bin\larp.exe
-SHA-256  9B524A50DB27C52013DFACFFC3AE4FE155FF8841A833F7B140D7F31B7F268FE0
+SHA-256  F0330FEA0E6A19F5D7A4A47BD44BD1F165674FACE3D86D352C1115620F8E79EE
 ```
 
-和 [官方 Release 说明](https://github.com/gamingwithhomie/larp/releases/tag/v1.1.7) 里写的对得上，才说明没被替换过。源码是 GPL-3.0，可以自己 `cargo build --release` 复现。
+源码是 GPL-3.0，可以自己 `cargo build --release` 复现。
 
-实测过的几项：
+实测过的几项（v1.1.7 时做的，二进制换版本后同样适用）：
 
 | 检查 | 结果 |
 |---|---|
@@ -167,8 +171,6 @@ SHA-256  9B524A50DB27C52013DFACFFC3AE4FE155FF8841A833F7B140D7F31B7F268FE0
 | `mods\` 目录 | 不存在，就不会加载任何第三方 dll/asi |
 
 larp 里确实有 `winhttp` / `ws2_32` 的代码，那是**接管游戏自己的联网调用**，源码注释写明非回环地址直接拒绝——不是它自己往外连。
-
-至于「太流畅」：4K 输出 + DLSS + 2X 插帧 + 预先编译好的 8 万多条管线，叠出来就是这个效果，不是它偷偷做了什么。
 
 ---
 
