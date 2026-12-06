@@ -1,43 +1,24 @@
 来源与许可
 
-本压缩包带一个运行时：VIctory-NVIDIA（基于 foxhound 的 Xbox Series 兼容层）。
+这个压缩包里只有启动器，不含游戏、不含兼容层引擎、不含 DLSS 文件。
 
-  VIctory-NVIDIA（GPL-3.0-or-later）
-    https://github.com/trustno1-coder/VIctory-NVIDIA
-    本包里的 victory.exe 构建自提交 63b902f 加一处本地补丁
-    （管线等待上限 VICTORY_PIPELINE_WAIT_CAP_MS），scripts\ 下的启动脚本原样取自该仓库。
+larp（GPL-3.0）
+  https://github.com/gamingwithhomie/larp
+  启动器调用它的 bin\larp.exe，不修改、不随包分发它的代码或二进制。
+  请到它的 Release 页面自己下载：
+    larp-v1.1.7-windows-nvidia-FULL.zip   （NVIDIA 显卡）
+    larp-v1.1.7-amd                       （AMD 显卡）
+  首次启动需要的着色器/管线缓存由 larp 自己在 Larp\cache\ 里生成。
 
-  底座 foxhound（GPL-3.0-or-later）
-    https://github.com/readmet3xt-lab/foxhound
+NVIDIA DLSS、AMD FSR 文件
+  由 larp 的完整包自带（Larp\bin\dlss、Larp\bin\fsr），本压缩包不含，
+  因此也不涉及这些 SDK 的分发条款。安装方式见 larp 的发布说明。
 
-  本启动器（MIT）
-    只负责拼参数并调用 engines\victory\scripts\play-nvidia.ps1，不修改运行时。
+本启动器（MIT）
+  界面、参数映射、画质档写入、预热进度这些封装代码，可以自由取用和修改。
 
-NVIDIA 的文件（本包已附带）
---------------------------
-路径：engines\victory\nvidia-sdk\Streamline\bin\x64\
+没有游戏内容
+  包里没有任何游戏文件、密钥、转储或解密工具。
+  你需要自己拥有游戏，并自己准备转储。
 
-  nvngx_dlss.dll            深度学习超分
-  nvngx_dlssg.dll           帧生成
-  sl.*.dll                  NVIDIA Streamline
-  *.license.txt             各自的许可（务必保留）
-
-来源：github.com/NVIDIA-RTX/Streamline 的 v2.14.16 发布包。
-
-它们按 NVIDIA RTX SDKs License 随本应用以二进制形式分发：
-该许可允许「将 SDK 内的软件以目标码形式并入一个软件应用分发」，
-要求应用本身有超出 SDK 的实质功能（本启动器提供预设、配置、管线预热、状态检测），
-并随附许可文件（即上面那几份 *.license.txt）。NVIDIA 未对本项目背书。
-
-AMD 的 FSR 3 文件（本包未附带）
-------------------------------
-RTX 20/30 系和 AMD 显卡的插帧需要 AMD FidelityFX 的文件，约 30 MB，
-按 AMD 自己的许可从 AMD 官方仓库获取，不随包分发。
-启动器右侧有「下载 FSR 3」按钮，会调用 engines\victory\Get-AMD-FSR.cmd 下载。
-
-包内没有游戏内容
-----------------
-本包不含任何游戏文件、游戏代码、密钥或转储，也不含任何下载链接。
-你需要自己合法拥有的游戏副本，本程序只负责启动它。
-
-若你是上游作者并希望更换分发方式，开个 issue 即可，会立刻处理。
+如果你认为这里有什么侵犯了你的权利，开个 issue 说一声，我会处理。

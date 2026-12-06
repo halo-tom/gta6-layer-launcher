@@ -1,131 +1,294 @@
-﻿$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
+﻿param([switch]$SelfTest, [string]$Shot, [int]$DemoProgress, [string]$AutoRun, [int]$AutoSeconds = 20)
 
-$script:here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$script:packed = Test-Path (Join-Path $script:here 'engines\victory\target\release\victory.exe')
-if ($script:packed) { $script:repo = Join-Path $script:here 'engines\victory' }
-else { $script:repo = 'F:\game\victory-nvidia' }
-$script:play = Join-Path $script:repo 'scripts\play-nvidia.ps1'
-$script:settingsFile = Join-Path $script:repo 'victory-settings.txt'
-$script:cfgDir = Join-Path $env:APPDATA 'VIC-NV'
-$script:cfgFile = Join-Path $script:cfgDir 'settings.json'
-$script:version = 'v0.4'
+# GTA VI 启动器（larp v1.1.7）
+# 中文界面，PowerShell + WPF。左侧预设，右侧全部参数，可直接改；预热带进度条。
+# 只做三件事：把参数翻成 LARP_* 环境变量 / 把画质档写进 settings.ini / 起进程看日志。
 
-# ---------- 设备预设 ----------
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName PresentationFramework
+Add-Type -AssemblyName PresentationCore
+Add-Type -AssemblyName WindowsBase
+Add-Type -AssemblyName System.Windows.Forms
+
+$script:here    = Split-Path -Parent $MyInvocation.MyCommand.Path
+$script:cfgPath = Join-Path $script:here 'launcher.json'
+$script:proc    = $null
+$script:logFile = ''
+$script:tick    = 0
+$script:busyKind = ''
+
+# ---------------------------------------------------------------- 参数定义
+# 每个设置：表单名 / 环境变量名 / 默认值
+function P([string]$label, [string]$env, [string]$def, $pairs) {
+    [pscustomobject]@{ label = $label; env = $env; def = $def; pairs = $pairs }
+}
+
+$script:fields = [ordered]@{
+    console    = (P '主机模式'     ''                        'series-x'   @(@('series-x','Series X（完整）'), @('series-s','Series S（省显存）')))
+    fps        = (P '帧率上限'     'LARP_FRAME_RATE'         '60'         @(@('30','30'), @('40','40'), @('60','60')))
+    stream     = (P '流送预算 MB'  ''                        'default'    @(@('default','默认（X 6236 / S 3977）'), @('5500','5500'), @('4500','4500'), @('4000','4000'), @('3000','3000'), @('2000','2000')))
+    display    = (P '显示模式'     'LARP_DISPLAY_MODE'       'borderless' @(@('','由游戏决定'), @('windowed','窗口'), @('borderless','无边框全屏'), @('fullscreen','独占全屏')))
+    refresh    = (P '全屏刷新率'   'LARP_DISPLAY_REFRESH'    'default'    @(@('default','跟桌面'), @('60','60'), @('120','120'), @('144','144'), @('165','165'), @('240','240')))
+    res        = (P '输出分辨率'   'LARP_RESOLUTION'         '3840x2160'  @(@('default','游戏默认'), @('3840x2160','3840×2160（4K）'), @('3440x1440','3440×1440（带鱼屏）'), @('2560x1440','2560×1440（2K）'), @('1920x1080','1920×1080'), @('1664x936','1664×936'), @('1280x720','1280×720')))
+    intro      = (P '开场动画'     'LARP_SKIP_INTRO'         '1'          @(@('1','跳过（快）'), @('0','播放')))
+
+    upscaler   = (P '画面提升'     'LARP_UPSCALER'           'dlss'       @(@('dlss','DLSS'), @('fsr','FSR'), @('off','关闭（原生渲染）')))
+    upMode     = (P '提升模式'     'LARP_UPSCALER_SCALE'     'quality'    @(@('native','原生（只抗锯齿）'), @('ultra quality','极致质量'), @('quality','质量'), @('balanced','平衡'), @('performance','性能'), @('ultra performance','极致性能')))
+    sharpen    = (P '锐化'         'LARP_SHARPENING'         'off'        @(@('off','关'), @('0.2','0.2'), @('0.4','0.4'), @('0.5','0.5'), @('0.6','0.6'), @('0.8','0.8'), @('1','1.0')))
+    fg         = (P '插帧'         'LARP_FRAME_GENERATION'   '2x'         @(@('off','关'), @('2x','2X'), @('3x','3X'), @('4x','4X')))
+    fgType     = (P '帧生成器'     'LARP_FRAME_GENERATOR'    'dlss'       @(@('dlss','DLSS'), @('fsr','FSR'), @('mvfg','MVFG'), @('ditto','DittoSR')))
+    reflex     = (P 'Reflex'       'LARP_REFLEX'             'on'         @(@('off','关'), @('on','开'), @('boost','Boost')))
+    texDetail  = (P '纹理细节'     'LARP_TEXTURE_DETAIL'     'full'       @(@('full','完整'), @('1 level down','降 1 级（省显存）'), @('2 levels down','降 2 级')))
+    exposure   = (P '曝光 EV'      'LARP_EXPOSURE'           'default'    @(@('default','默认'), @('-0.5','-0.5'), @('-0.25','-0.25'), @('0.0','0.0'), @('+0.25','+0.25'), @('+0.5','+0.5')))
+    hdr        = (P 'HDR10'        'LARP_HDR'                '0'          @(@('0','关'), @('1','开（Windows 需开 HDR）')))
+    firstPer   = (P '第一人称'     'LARP_FIRST_PERSON'       'off'        @(@('off','关（F7 可切）'), @('on','开')))
+
+    quality    = (P '画质档'       ''                        'default'    @(@('default','不写入（保留游戏内）'), @('low','低'), @('medium','中'), @('high','高'), @('ultra','超高')))
+
+    controls   = (P '控制方式'     'LARP_CONTROLS'           'auto'       @(@('auto','自动'), @('mnk','键鼠'), @('pad','手柄')))
+    prompts    = (P '按键提示'     'LARP_PROMPTS'            'auto'       @(@('auto','自动'), @('keys','键位'), @('xbox','Xbox'), @('playstation','PlayStation')))
+    language   = (P '界面语言'     'LARP_LANGUAGE'           'zh-CN'      @(@('auto','跟随系统'), @('zh-CN','简体中文'), @('zh-TW','繁體中文'), @('en','English')))
+    mfg        = (P '插帧解锁'     'LARP_MFG_UNLOCKER'       '0'          @(@('0','关'), @('1','开（仅 RTX 30 需要）')))
+    cvv        = (P 'CPU 可见显存' 'LARP_CVV'                'default'    @(@('default','默认'), @('off','关'), @('on','开（老系统上传慢可试）')))
+
+    preload    = (P '预载线程'     'LARP_PRELOAD_THREADS'    'default'    @(@('default','自动（按内存）'), @('low','低'), @('medium','中'), @('high','高'), @('max','最大')))
+    waitMs     = (P '管线等待'     'LARP_PIPELINE_WAIT_MS'   '0'          @(@('0','关'), @('4','4'), @('8','8'), @('12','12'), @('16','16')))
+    dsWorkers  = (P 'DS 解压线程'  'LARP_DSTORAGE_WORKERS'   'default'    @(@('default','自动'), @('4','4'), @('8','8'), @('12','12'), @('16','16')))
+    dsStage    = (P 'DS 暂存'      'LARP_DSTORAGE_STAGING_MB' 'default'   @(@('default','32'), @('64','64'), @('128','128'), @('256','256')))
+    orphans    = (P '内存回收'     'LARP_MEMORY_ORPHANS'     '0'          @(@('0','关'), @('1','实验性开')))
+    watchdog   = (P '标题看门狗'   'LARP_TITLE_WATCHDOG'     'default'    @(@('default','保持'), @('0','关（防误判崩溃）')))
+    heapMb     = (P '显存堆 MiB'   ''                        '2048'       @(@('2048','2048（12 GB 以上）'), @('1024','1024（8–10 GB）')))
+}
+
+# 预设
 $script:presets = @(
     [pscustomobject]@{
-        Name='大显存 · 画质'; Note='16 GB+'; Desc='5070 Ti / 9070 XT / 4080｜DLSS 质量 1706×960，插帧关'
-        Console='series-x'; ResX='1440'; ResS='720'; Dlss='quality'; Model='k'
-        Fg='0'; FgType='auto'; Fps='1000'; Ambient='0.8'; Spec=''; Air='1'; Room='86'; Ready='1'
+        id = 'quality'; name = '画质优先'; tag = '4K · DLSS 质量 · 2X'; accent = '#FF7A1A'
+        note = '16 GB 以上。4K 输出 + DLSS 质量 + 插帧 2X，画面最完整。'
+        v = @{ console='series-x'; fps='60'; stream='default'; display='borderless'; refresh='default'; res='3840x2160'; intro='1';
+               upscaler='dlss'; upMode='quality'; sharpen='0.2'; fg='2x'; fgType='dlss'; reflex='boost'; texDetail='full'; exposure='default'; hdr='0'; firstPer='0';
+               quality='high'; controls='auto'; prompts='auto'; language='zh-CN'; mfg='0'; cvv='default';
+               preload='default'; waitMs='0'; dsWorkers='default'; dsStage='default'; orphans='0'; watchdog='default'; heapMb='2048' }
     }
     [pscustomobject]@{
-        Name='原生 1440p'; Note='最清晰'; Desc='16 GB+｜DLAA 不放大，场景就是 2560×1440'
-        Console='series-x'; ResX='1440'; ResS='720'; Dlss='dlaa'; Model='k'
-        Fg='0'; FgType='auto'; Fps='1000'; Ambient='0.8'; Spec=''; Air='1'; Room='86'; Ready='1'
+        id = 'fast'; name = '高帧优先'; tag = '4K · DLSS 平衡 · 3X'; accent = '#C6FF3D'
+        note = '16 GB 以上。DLSS 平衡 + 插帧 3X，画面略软，帧数最高。'
+        v = @{ console='series-x'; fps='60'; stream='default'; display='borderless'; refresh='default'; res='3840x2160'; intro='1';
+               upscaler='dlss'; upMode='balanced'; sharpen='0.2'; fg='3x'; fgType='dlss'; reflex='boost'; texDetail='full'; exposure='default'; hdr='0'; firstPer='0';
+               quality='medium'; controls='auto'; prompts='auto'; language='zh-CN'; mfg='0'; cvv='default';
+               preload='default'; waitMs='0'; dsWorkers='default'; dsStage='default'; orphans='0'; watchdog='default'; heapMb='2048' }
     }
     [pscustomobject]@{
-        Name='中显存 · 均衡'; Note='12 GB'; Desc='4070 / 4070 S｜DLSS 平衡 1484×835 + 插帧 2X'
-        Console='series-x'; ResX='1440'; ResS='720'; Dlss='balanced'; Model='k'
-        Fg='2'; FgType='auto'; Fps='1000'; Ambient='0.8'; Spec=''; Air='1'; Room='80'; Ready='1'
+        id = 'mid'; name = '中显存均衡'; tag = '12 GB · 性能 · 2X'; accent = '#FFB25E'
+        note = '12 GB。DLSS 性能 + 插帧 2X，流送预算压到 4000 MB。'
+        v = @{ console='series-x'; fps='60'; stream='4000'; display='borderless'; refresh='default'; res='3840x2160'; intro='1';
+               upscaler='dlss'; upMode='performance'; sharpen='0.2'; fg='2x'; fgType='dlss'; reflex='on'; texDetail='1 level down'; exposure='default'; hdr='0'; firstPer='0';
+               quality='medium'; controls='auto'; prompts='auto'; language='zh-CN'; mfg='0'; cvv='default';
+               preload='default'; waitMs='0'; dsWorkers='default'; dsStage='default'; orphans='0'; watchdog='default'; heapMb='2048' }
     }
     [pscustomobject]@{
-        Name='小显存 / 弱机'; Note='8 GB 及以下'; Desc='4060 / 3060 Ti / 核显｜720p + 纹理池 64%，插帧关'
-        Console='series-x'; ResX='1440'; ResS='720'; Dlss='performance'; Model=''
-        Fg='0'; FgType='auto'; Fps='1000'; Ambient='0.5'; Spec=''; Air='1'; Room='64'; Ready='0'
+        id = 'small'; name = '小显存弱机'; tag = '8 GB · Series S'; accent = '#8E94A0'
+        note = '8 GB 及以下。走 Series S 路径，1080p + DLSS 性能，不开插帧。'
+        v = @{ console='series-s'; fps='60'; stream='default'; display='borderless'; refresh='default'; res='1920x1080'; intro='1';
+               upscaler='dlss'; upMode='performance'; sharpen='off'; fg='off'; fgType='dlss'; reflex='on'; texDetail='1 level down'; exposure='default'; hdr='0'; firstPer='0';
+               quality='low'; controls='auto'; prompts='auto'; language='zh-CN'; mfg='1'; cvv='default';
+               preload='default'; waitMs='0'; dsWorkers='default'; dsStage='default'; orphans='0'; watchdog='default'; heapMb='1024' }
+    }
+    [pscustomobject]@{
+        id = 'debug'; name = '排查模式'; tag = '30 fps · 不插帧'; accent = '#7A8290'
+        note = '测掉帧和黑屏用：关掉提升和插帧，锁 30 帧，只留等待预算 8 ms。'
+        v = @{ console='series-x'; fps='30'; stream='default'; display='windowed'; refresh='default'; res='1920x1080'; intro='1';
+               upscaler='off'; upMode='native'; sharpen='off'; fg='off'; fgType='dlss'; reflex='off'; texDetail='full'; exposure='default'; hdr='0'; firstPer='0';
+               quality='default'; controls='auto'; prompts='auto'; language='zh-CN'; mfg='0'; cvv='default';
+               preload='default'; waitMs='8'; dsWorkers='default'; dsStage='default'; orphans='0'; watchdog='default'; heapMb='2048' }
+    }
+    [pscustomobject]@{
+        id = 'custom'; name = '自定义'; tag = '全部参数自己调'; accent = '#57C7FF'
+        note = '随便调，退出时自动记住。改完可以「存回预设」覆盖其它预设。'
+        v = @{ console='series-x'; fps='60'; stream='default'; display='borderless'; refresh='default'; res='3840x2160'; intro='1';
+               upscaler='dlss'; upMode='quality'; sharpen='off'; fg='2x'; fgType='dlss'; reflex='on'; texDetail='full'; exposure='default'; hdr='0'; firstPer='0';
+               quality='default'; controls='auto'; prompts='auto'; language='zh-CN'; mfg='0'; cvv='default';
+               preload='default'; waitMs='0'; dsWorkers='default'; dsStage='default'; orphans='0'; watchdog='default'; heapMb='2048' }
     }
 )
 
-$banner = Join-Path $script:here 'assets\banner.png'
-if (-not (Test-Path $banner)) { $script:bannerPath = '' } else { $script:bannerPath = $banner }
+# 画质档写进 settings.ini 的键
+$script:qualityKeys = [ordered]@{
+    directional_shadow_quality = 'shadow'; global_illumination_quality = 'gi'; lighting_quality = 'light'
+    local_shadow_quality = 'shadow'; mirror_quality = 'refl'; reflection_quality = 'refl'
+    subsurface_scatter_quality = 'tex'; volumetrics_quality = 'fx'; water_quality = 'fx'
+    tree_quality = 'geo'; decal_quality = 'fx'; particle_quality = 'fx'
+    texture_streaming_quality = 'tex'; tessellation = 'geo'; shadow_grass_shadows = 'fx'
+}
 
+# ---------------------------------------------------------------- 配置
+$script:cfg = [ordered]@{
+    larpRoot = 'F:\game\larp-pkg\Larp'
+    selected = 'quality'
+    presets  = @{}
+    targets  = @{ shaders = 38422; pipelines = 76696 }
+}
+if (Test-Path $script:cfgPath) {
+    try {
+        $j = Get-Content $script:cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($j.larpRoot) { $script:cfg.larpRoot = $j.larpRoot }
+        if ($j.selected) { $script:cfg.selected = $j.selected }
+        if ($j.targets) { $script:cfg.targets = @{ shaders = [int]$j.targets.shaders; pipelines = [int]$j.targets.pipelines } }
+        if ($j.presets) {
+            foreach ($p in $script:presets) {
+                $saved = $j.presets.($p.id)
+                if ($saved) { foreach ($k in @($saved.PSObject.Properties.Name)) { $p.v[$k] = [string]$saved.$k } }
+            }
+        }
+    } catch { }
+}
+
+function Save-Cfg {
+    try {
+        $out = [ordered]@{ larpRoot = $script:cfg.larpRoot; selected = $script:cfg.selected; targets = $script:cfg.targets; presets = @{} }
+        foreach ($p in $script:presets) { $out.presets[$p.id] = $p.v }
+        $json = $out | ConvertTo-Json -Depth 6
+        [IO.File]::WriteAllText($script:cfgPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+    } catch { }
+}
+
+# ---------------------------------------------------------------- 界面
 $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="VIC-NV 启动器" Width="1500" Height="1100" MinWidth="1200" MinHeight="900"
-        WindowStartupLocation="CenterScreen" ResizeMode="CanMinimize"
-        Background="#0B0C0F" FontFamily="Microsoft YaHei UI" FontSize="13"
-        UseLayoutRounding="True" SnapsToDevicePixels="True">
+        Title="GTA VI 启动器 · larp" Width="1360" Height="900" MinWidth="1180" MinHeight="760"
+        WindowStartupLocation="CenterScreen" Background="#0A0B0E"
+        FontFamily="Microsoft YaHei UI" FontSize="13" UseLayoutRounding="True" SnapsToDevicePixels="True">
   <Window.Resources>
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="10"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Grid Background="Transparent" Margin="0,2">
+              <Track x:Name="PART_Track" IsDirectionReversed="True">
+                <Track.Thumb>
+                  <Thumb>
+                    <Thumb.Template>
+                      <ControlTemplate TargetType="Thumb">
+                        <Border Background="#2C313A" CornerRadius="4" Margin="2,0"/>
+                      </ControlTemplate>
+                    </Thumb.Template>
+                  </Thumb>
+                </Track.Thumb>
+                <Track.IncreaseRepeatButton>
+                  <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/>
+                </Track.IncreaseRepeatButton>
+                <Track.DecreaseRepeatButton>
+                  <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/>
+                </Track.DecreaseRepeatButton>
+              </Track>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
 
-    <Style TargetType="Button">
-      <Setter Property="Background" Value="#1A1D23"/>
+    <Style x:Key="Btn" TargetType="Button">
       <Setter Property="Foreground" Value="#D6DAE2"/>
-      <Setter Property="BorderBrush" Value="#24272E"/>
+      <Setter Property="Background" Value="#16181E"/>
+      <Setter Property="BorderBrush" Value="#262A32"/>
+      <Setter Property="Padding" Value="15,8"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="bd" Background="{TemplateBinding Background}"
-                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="5">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
-                                Margin="{TemplateBinding Padding}"/>
+            <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="1" CornerRadius="8" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="bd" Property="Background" Value="#23272F"/>
-                <Setter TargetName="bd" Property="BorderBrush" Value="#3A3F49"/>
+                <Setter TargetName="b" Property="Background" Value="#1E222A"/>
+                <Setter TargetName="b" Property="BorderBrush" Value="#3A404B"/>
               </Trigger>
-              <Trigger Property="IsPressed" Value="True">
-                <Setter TargetName="bd" Property="Background" Value="#12141A"/>
-              </Trigger>
-              <Trigger Property="IsEnabled" Value="False">
-                <Setter TargetName="bd" Property="Opacity" Value="0.5"/>
-              </Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="#111317"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
       </Setter>
     </Style>
-    <Style TargetType="ComboBox">
-      <Setter Property="Height" Value="28"/>
-      <Setter Property="Background" Value="#0B0C0F"/>
-      <Setter Property="Foreground" Value="#D6DAE2"/>
-      <Setter Property="BorderBrush" Value="#24272E"/>
+
+    <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource Btn}">
+      <Setter Property="Background" Value="#FF7A1A"/>
+      <Setter Property="BorderBrush" Value="#FF9A4A"/>
+      <Setter Property="Foreground" Value="#0A0B0E"/>
+      <Setter Property="FontSize" Value="15"/>
+      <Setter Property="FontWeight" Value="Bold"/>
+      <Setter Property="Padding" Value="34,10"/>
       <Setter Property="Template">
         <Setter.Value>
-          <ControlTemplate TargetType="ComboBox">
-            <Grid>
-              <ToggleButton Focusable="False" ClickMode="Press"
-                            IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
-                <ToggleButton.Template>
-                  <ControlTemplate TargetType="ToggleButton">
-                    <Border Background="#0B0C0F" BorderBrush="#2A2E36" BorderThickness="1" CornerRadius="4">
-                      <Path Data="M0,0 L4,4 L8,0" Stroke="#8E94A0" StrokeThickness="1.4"
-                            HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                    </Border>
-                  </ControlTemplate>
-                </ToggleButton.Template>
-              </ToggleButton>
-              <ContentPresenter Margin="9,0,26,0" VerticalAlignment="Center" IsHitTestVisible="False"
-                                Content="{TemplateBinding SelectionBoxItem}"
-                                ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
-                                ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"/>
-              <Popup AllowsTransparency="True" Placement="Bottom" Focusable="False"
-                     IsOpen="{TemplateBinding IsDropDownOpen}">
-                <Border Background="#15171C" BorderBrush="#2A2E36" BorderThickness="1" CornerRadius="4"
-                        Margin="0,2,0,0" MinWidth="{TemplateBinding ActualWidth}" MaxHeight="240">
-                  <ScrollViewer><StackPanel IsItemsHost="True"/></ScrollViewer>
-                </Border>
-              </Popup>
-            </Grid>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="1" CornerRadius="9" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#FF8C3A"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="#E56A10"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
+            </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
       </Setter>
+    </Style>
+
+    <Style TargetType="Button" BasedOn="{StaticResource Btn}"/>
+
+    <Style x:Key="Preset" TargetType="RadioButton">
+      <Setter Property="Margin" Value="0,0,0,7"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="bd" Background="#121419" BorderBrush="#1F232A" BorderThickness="1" CornerRadius="9" Padding="12,9">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="3"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border x:Name="bar" Background="Transparent" CornerRadius="2" Margin="0,1,10,1"/>
+                <ContentPresenter Grid.Column="1" VerticalAlignment="Center"/>
+              </Grid>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="bd" Property="Background" Value="#1B1F27"/>
+                <Setter TargetName="bd" Property="BorderBrush" Value="#FF7A1A"/>
+                <Setter TargetName="bar" Property="Background" Value="#FF7A1A"/>
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="bd" Property="BorderBrush" Value="#3A404B"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Cmb" TargetType="ComboBox">
+      <Setter Property="Foreground" Value="#D6DAE2"/>
+      <Setter Property="Height" Value="32"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
       <Setter Property="ItemContainerStyle">
         <Setter.Value>
           <Style TargetType="ComboBoxItem">
-            <Setter Property="Padding" Value="9,5"/>
-            <Setter Property="Foreground" Value="#D6DAE2"/>
+            <Setter Property="Foreground" Value="#C8CDD6"/>
+            <Setter Property="Padding" Value="11,6"/>
             <Setter Property="Template">
               <Setter.Value>
                 <ControlTemplate TargetType="ComboBoxItem">
-                  <Border x:Name="bi" Background="Transparent" Padding="{TemplateBinding Padding}">
-                    <TextBlock Text="{Binding Text}" Foreground="#D6DAE2"/>
+                  <Border x:Name="b" Background="Transparent" Padding="{TemplateBinding Padding}">
+                    <ContentPresenter/>
                   </Border>
                   <ControlTemplate.Triggers>
-                    <Trigger Property="IsHighlighted" Value="True">
-                      <Setter TargetName="bi" Property="Background" Value="#2A1A0C"/>
-                    </Trigger>
+                    <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="b" Property="Background" Value="#232833"/></Trigger>
+                    <Trigger Property="IsSelected" Value="True"><Setter Property="Foreground" Value="#FFB25E"/></Trigger>
                   </ControlTemplate.Triggers>
                 </ControlTemplate>
               </Setter.Value>
@@ -133,752 +296,840 @@ $xaml = @'
           </Style>
         </Setter.Value>
       </Setter>
-      <Setter Property="ItemTemplate">
+      <Setter Property="Template">
         <Setter.Value>
-          <DataTemplate>
-            <TextBlock Text="{Binding Text}" Foreground="#D6DAE2"/>
-          </DataTemplate>
+          <ControlTemplate TargetType="ComboBox">
+            <Grid>
+              <ToggleButton x:Name="tg" Focusable="False" ClickMode="Press"
+                            IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType="ToggleButton">
+                    <Border x:Name="b" Background="#121419" BorderBrush="#22262E" BorderThickness="1" CornerRadius="7" Padding="11,0">
+                      <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <ContentPresenter Grid.Column="0" Content="{Binding SelectionBoxItem, RelativeSource={RelativeSource AncestorType=ComboBox}}" VerticalAlignment="Center"/>
+                        <Path Grid.Column="1" Data="M0,0 L4,4 L8,0" Stroke="#7A8290" StrokeThickness="1.4"
+                              VerticalAlignment="Center" Margin="8,1,0,0"/>
+                      </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#3A404B"/></Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </ToggleButton.Template>
+              </ToggleButton>
+              <Popup x:Name="pp" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True"
+                     Focusable="False" PopupAnimation="Fade">
+                <Border Background="#171A20" BorderBrush="#2C313A" BorderThickness="1" CornerRadius="8" Margin="0,4,0,0"
+                        MinWidth="220">
+                  <ScrollViewer MaxHeight="280"><ItemsPresenter/></ScrollViewer>
+                </Border>
+              </Popup>
+            </Grid>
+          </ControlTemplate>
         </Setter.Value>
       </Setter>
     </Style>
+
+    <Style x:Key="Tb" TargetType="TextBox">
+      <Setter Property="Background" Value="#121419"/>
+      <Setter Property="Foreground" Value="#D6DAE2"/>
+      <Setter Property="BorderBrush" Value="#22262E"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Height" Value="32"/>
+      <Setter Property="Padding" Value="10,0"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="CaretBrush" Value="#C6FF3D"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TextBox">
+            <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="1" CornerRadius="7">
+              <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#C6FF3D"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="CheckBox">
+      <Setter Property="Foreground" Value="#C8CDD6"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+
+    <Style x:Key="Bar" TargetType="ProgressBar">
+      <Setter Property="Height" Value="8"/>
+      <Setter Property="Background" Value="#1A1D23"/>
+      <Setter Property="Foreground" Value="#C6FF3D"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ProgressBar">
+            <Border Background="{TemplateBinding Background}" CornerRadius="4">
+              <Grid x:Name="PART_Track" ClipToBounds="True">
+                <Border x:Name="PART_Indicator" Background="{TemplateBinding Foreground}" CornerRadius="4" HorizontalAlignment="Left"/>
+              </Grid>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Sec" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="Foreground" Value="#6E7480"/>
+      <Setter Property="Margin" Value="2,14,0,8"/>
+    </Style>
+    <Style x:Key="Lbl" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="Foreground" Value="#8E94A0"/>
+      <Setter Property="Margin" Value="1,0,0,5"/>
+    </Style>
   </Window.Resources>
-  <Viewbox Stretch="Uniform">
-  <Grid Width="1200" Height="880">
+
+  <Grid>
     <Grid.RowDefinitions>
-      <RowDefinition Height="150"/>
+      <RowDefinition Height="132"/>
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 
+    <!-- 顶部横幅 -->
     <Grid Grid.Row="0">
-      <Border x:Name="bannerBox" Background="#101216"/>
-      <Grid Margin="30,24,30,0">
-        <Grid.RowDefinitions>
-          <RowDefinition Height="Auto"/>
-          <RowDefinition Height="Auto"/>
-          <RowDefinition Height="Auto"/>
-          <RowDefinition Height="*"/>
-        </Grid.RowDefinitions>
-        <StackPanel Grid.Row="0" Orientation="Horizontal">
-          <TextBlock Text="VIC-NV" FontSize="46" FontWeight="Bold" Foreground="#FFFFFF">
-            <TextBlock.Effect>
-              <DropShadowEffect Color="#FF7A1A" BlurRadius="26" ShadowDepth="0" Opacity="0.85"/>
-            </TextBlock.Effect>
-          </TextBlock>
-          <Border Margin="14,10,0,0" VerticalAlignment="Top" Background="#2A1A0C"
-                  BorderBrush="#FF7A1A" BorderThickness="1" CornerRadius="3" Padding="7,2">
-            <TextBlock x:Name="txtVersion" Text="v0.4" FontSize="11" Foreground="#FFB25E"/>
-          </Border>
-        </StackPanel>
-        <TextBlock Grid.Row="1" Margin="3,2,0,0" FontSize="13" Foreground="#B9BEC8"
-                   Text="GTA VI · Xbox Series 移植层 · 便携启动器"/>
-        <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="3,14,0,0">
-          <Border x:Name="chipGame" Background="#15171C" BorderBrush="#24272E" BorderThickness="1" CornerRadius="11" Padding="11,4" Margin="0,0,8,0">
-            <TextBlock x:Name="chipGameText" Text="本体" FontSize="11" Foreground="#8E94A0"/>
-          </Border>
-          <Border x:Name="chipExe" Background="#15171C" BorderBrush="#24272E" BorderThickness="1" CornerRadius="11" Padding="11,4" Margin="0,0,8,0">
-            <TextBlock x:Name="chipExeText" Text="运行时" FontSize="11" Foreground="#8E94A0"/>
-          </Border>
-          <Border x:Name="chipDlss" Background="#15171C" BorderBrush="#24272E" BorderThickness="1" CornerRadius="11" Padding="11,4" Margin="0,0,8,0">
-            <TextBlock x:Name="chipDlssText" Text="DLSS" FontSize="11" Foreground="#8E94A0"/>
-          </Border>
-          <Border x:Name="chipWarm" Background="#15171C" BorderBrush="#24272E" BorderThickness="1" CornerRadius="11" Padding="11,4">
-            <TextBlock x:Name="chipWarmText" Text="管线库" FontSize="11" Foreground="#8E94A0"/>
-          </Border>
-        </StackPanel>
-      </Grid>
-      <Border Height="3" VerticalAlignment="Bottom">
+      <Border x:Name="bannerBox" Background="#0E1014"/>
+      <Border>
         <Border.Background>
           <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-            <GradientStop Color="#00FF7A1A" Offset="0"/>
-            <GradientStop Color="#FF7A1A" Offset="0.45"/>
-            <GradientStop Color="#C6FF3D" Offset="0.85"/>
-            <GradientStop Color="#00C6FF3D" Offset="1"/>
+            <GradientStop Color="#F00A0B0E" Offset="0"/>
+            <GradientStop Color="#B00A0B0E" Offset="0.55"/>
+            <GradientStop Color="#600A0B0E" Offset="1"/>
           </LinearGradientBrush>
         </Border.Background>
       </Border>
-    </Grid>
-
-    <Grid Grid.Row="1" Margin="26,18,26,0">
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*"/>
-        <ColumnDefinition Width="322"/>
-      </Grid.ColumnDefinitions>
-
-      <Grid Grid.Column="0" Margin="0,0,18,0">
-        <Grid.RowDefinitions>
-          <RowDefinition Height="Auto"/>
-          <RowDefinition Height="*"/>
-          <RowDefinition Height="Auto"/>
-          <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
-
-        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="2,0,0,8">
-          <Rectangle Width="3" Height="15" Fill="#FF7A1A" VerticalAlignment="Center"/>
-          <TextBlock Text="设备预设" Margin="9,0,0,0" FontSize="14" FontWeight="SemiBold" Foreground="#F2F3F5"/>
-          <TextBlock Text="选完可直接开始，下面还能单独改" Margin="10,0,0,0" FontSize="11"
-                     Foreground="#6E7480" VerticalAlignment="Center"/>
-        </StackPanel>
-
-        <ListBox x:Name="lstPresets" Grid.Row="1" Background="Transparent" BorderThickness="0"
-                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" Padding="0">
-          <ListBox.ItemContainerStyle>
-            <Style TargetType="ListBoxItem">
-              <Setter Property="Margin" Value="0,0,0,6"/>
-              <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-              <Setter Property="Template">
-                <Setter.Value>
-                  <ControlTemplate TargetType="ListBoxItem">
-                    <Border x:Name="card" Background="#15171C" BorderBrush="#24272E" BorderThickness="1" CornerRadius="7">
-                      <Grid>
-                        <Grid.ColumnDefinitions>
-                          <ColumnDefinition Width="4"/>
-                          <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <Border x:Name="bar" Grid.Column="0" Background="Transparent" CornerRadius="7,0,0,7"/>
-                        <ContentPresenter Grid.Column="1"/>
-                      </Grid>
-                    </Border>
-                    <ControlTemplate.Triggers>
-                      <Trigger Property="IsMouseOver" Value="True">
-                        <Setter TargetName="card" Property="BorderBrush" Value="#3A3F49"/>
-                      </Trigger>
-                      <Trigger Property="IsSelected" Value="True">
-                        <Setter TargetName="card" Property="BorderBrush" Value="#FF7A1A"/>
-                        <Setter TargetName="card" Property="Background" Value="#1B1410"/>
-                        <Setter TargetName="bar" Property="Background" Value="#FF7A1A"/>
-                      </Trigger>
-                    </ControlTemplate.Triggers>
-                  </ControlTemplate>
-                </Setter.Value>
-              </Setter>
-            </Style>
-          </ListBox.ItemContainerStyle>
-          <ListBox.ItemTemplate>
-            <DataTemplate>
-              <Grid Margin="15,6,15,6">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="*"/>
-                  <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0">
-                  <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold" Foreground="#F2F3F5"/>
-                  <TextBlock Text="{Binding Desc}" FontSize="11" Foreground="#8E94A0" Margin="0,3,0,0"/>
-                </StackPanel>
-                <TextBlock Grid.Column="1" Text="{Binding Note}" FontSize="12" Foreground="#C6FF3D"
-                           VerticalAlignment="Center" Margin="12,0,0,0"/>
-              </Grid>
-            </DataTemplate>
-          </ListBox.ItemTemplate>
-        </ListBox>
-
-        <Border Grid.Row="2" Margin="0,0,0,10" Background="#12140F" BorderBrush="#2A3A14" BorderThickness="1"
-                CornerRadius="7" Padding="14,11">
-          <StackPanel>
-            <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="#FFB25E"
-                       Text="① 先点一次「准备缓存」——这一步比选哪档都重要"/>
-            <TextBlock Margin="0,4,0,0" FontSize="11.5" Foreground="#9AA0AA" TextWrapping="Wrap" LineHeight="17"
-                       Text="标题总共会创建约 89,000 条管线，没预热时每条都要现编：进新区域会顿 0.2–3 秒（实测 dropped 冲到 2,748 个 draw、单帧 250 ms）。预热一次 20–30 分钟，可中断续跑，之后就不再编译。"/>
-            <TextBlock Margin="0,6,0,0" FontSize="12" FontWeight="SemiBold" Foreground="#C6FF3D"
-                       Text="② 再按显存选一排预设"/>
-            <TextBlock Margin="0,3,0,0" FontSize="11.5" Foreground="#8A8F99" TextWrapping="Wrap" LineHeight="17"
-                       Text="16 GB 以上选「大显存」或「原生 1440p」，12 GB 选「中显存」，8 GB 及以下选最后一档。"/>
-        </StackPanel>
-        </Border>
-
-        <Border Grid.Row="3" Background="#101216" BorderBrush="#24272E" BorderThickness="1"
-                CornerRadius="7" Padding="14,12">
-          <StackPanel>
-            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-              <Rectangle Width="3" Height="14" Fill="#C6FF3D" VerticalAlignment="Center"/>
-              <TextBlock Text="游戏设置" Margin="9,0,0,0" FontSize="13" FontWeight="SemiBold" Foreground="#F2F3F5"/>
-              <TextBlock Text="等同于游戏内 F1，改完点开始就生效" FontSize="11" Foreground="#6E7480"
-                         Margin="10,1,0,0" VerticalAlignment="Center"/>
-            </StackPanel>
-            <Grid>
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="*"/>
-              </Grid.ColumnDefinitions>
-              <StackPanel Grid.Column="0" Margin="0,0,8,0">
-                <TextBlock Text="主机档" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
-                <ComboBox x:Name="cmbConsole" Height="28"/>
-              </StackPanel>
-              <StackPanel Grid.Column="1" Margin="0,0,8,0">
-                <TextBlock Text="画面尺寸（DLSS 关时生效）" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
-                <ComboBox x:Name="cmbRes" Height="28"/>
-              </StackPanel>
-              <StackPanel Grid.Column="2">
-                <TextBlock Text="DLSS" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
-                <ComboBox x:Name="cmbDlss" Height="28"/>
-              </StackPanel>
-            </Grid>
-            <Grid Margin="0,9,0,0">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="*"/>
-              </Grid.ColumnDefinitions>
-              <StackPanel Grid.Column="0" Margin="0,0,8,0">
-                <TextBlock Text="插帧倍率" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
-                <ComboBox x:Name="cmbFg" Height="28"/>
-              </StackPanel>
-              <StackPanel Grid.Column="1" Margin="0,0,8,0">
-                <TextBlock Text="插帧类型" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
-                <ComboBox x:Name="cmbFgType" Height="28"/>
-              </StackPanel>
-              <StackPanel Grid.Column="2">
-                <TextBlock Text="帧率上限" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
-                <ComboBox x:Name="cmbFps" Height="28"/>
-              </StackPanel>
-            </Grid>
-            <Grid Margin="0,9,0,0">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="*"/>
-              </Grid.ColumnDefinitions>
-              <StackPanel Grid.Column="0" Margin="0,0,8,0">
-                <TextBlock Text="环境光" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
-                <ComboBox x:Name="cmbAmbient" Height="28"/>
-              </StackPanel>
-              <StackPanel Grid.Column="1" Margin="0,0,8,0">
-                <TextBlock Text="反射补光" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
-                <ComboBox x:Name="cmbSpec" Height="28"/>
-              </StackPanel>
-              <StackPanel Grid.Column="2" Margin="0,0,8,0">
-                <TextBlock Text="雾上限" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
-                <ComboBox x:Name="cmbAir" Height="28"/>
-              </StackPanel>
-              <StackPanel Grid.Column="3">
-                <TextBlock Text="DLSS 模型" FontSize="11" Foreground="#8E94A0" Margin="2,0,0,4"/>
-                <ComboBox x:Name="cmbModel" Height="28"/>
-              </StackPanel>
-            </Grid>
-          </StackPanel>
-        </Border>
-      </Grid>
-
-      <Border Grid.Column="1" Background="#101216" BorderBrush="#24272E" BorderThickness="1"
-              CornerRadius="7" Padding="16,14">
+      <Grid Margin="32,20,32,0">
         <StackPanel>
           <StackPanel Orientation="Horizontal">
-            <Rectangle Width="3" Height="15" Fill="#C6FF3D" VerticalAlignment="Center"/>
-            <TextBlock Text="运行状态" Margin="9,0,0,0" FontSize="14" FontWeight="SemiBold" Foreground="#F2F3F5"/>
+            <TextBlock Text="GTA VI" FontSize="42" FontWeight="Bold" Foreground="#FFFFFF"/>
+            <TextBlock Text="  启动器" FontSize="19" Foreground="#FF7A1A" VerticalAlignment="Bottom" Margin="0,0,0,8"/>
           </StackPanel>
+          <TextBlock Text="Xbox Series 版兼容层 · larp 引擎 · 全中文" FontSize="12.5" Foreground="#9AA1AD" Margin="2,3,0,0"/>
+        </StackPanel>
+      </Grid>
+      <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,24,32,0" Orientation="Horizontal">
+        <Border Background="#0E1014" BorderBrush="#262A32" BorderThickness="1" CornerRadius="20" Padding="13,6" Margin="0,0,8,0">
+          <TextBlock x:Name="txtVer" Text="larp" FontSize="11.5" Foreground="#C6FF3D"/>
+        </Border>
+        <Border Background="#0E1014" BorderBrush="#262A32" BorderThickness="1" CornerRadius="20" Padding="13,6">
+          <TextBlock x:Name="txtGpu" Text="显卡" FontSize="11.5" Foreground="#9AA1AD"/>
+        </Border>
+      </StackPanel>
+    </Grid>
 
-          <TextBlock Text="游戏目录" FontSize="11" Foreground="#8E94A0" Margin="0,14,0,5"/>
-          <Grid>
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="*"/>
-              <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <TextBox x:Name="txtGame" Grid.Column="0" Height="30" Padding="8,0" FontSize="12"
-                     VerticalContentAlignment="Center" Background="#0B0C0F" Foreground="#D6DAE2"
-                     BorderBrush="#24272E" CaretBrush="#FF7A1A"/>
-            <Button x:Name="btnBrowse" Grid.Column="1" Content="…" Width="34" Height="30" Margin="6,0,0,0"
-                    Background="#1A1D23" Foreground="#D6DAE2" BorderBrush="#24272E"/>
-          </Grid>
+    <!-- 主体 -->
+    <Grid Grid.Row="1">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="300"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
 
-          <Border Height="1" Background="#1E2128" Margin="0,14,0,12"/>
-
-          <Grid Margin="0,0,0,8">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="76"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <TextBlock Text="运行时" Grid.Column="0" FontSize="12" Foreground="#8E94A0"/>
-            <TextBlock x:Name="valEngine" Grid.Column="1" FontSize="12" Foreground="#D6DAE2" TextWrapping="Wrap"/>
-          </Grid>
-          <Grid Margin="0,0,0,8">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="76"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <TextBlock Text="管线库" Grid.Column="0" FontSize="12" Foreground="#8E94A0"/>
-            <TextBlock x:Name="valWarm" Grid.Column="1" FontSize="12" Foreground="#D6DAE2"/>
-          </Grid>
-          <Grid Margin="0,0,0,8">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="76"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <TextBlock Text="DLSS" Grid.Column="0" FontSize="12" Foreground="#8E94A0"/>
-            <TextBlock x:Name="valDlss" Grid.Column="1" FontSize="12" Foreground="#D6DAE2"/>
-          </Grid>
-          <Grid>
-            <Grid.ColumnDefinitions><ColumnDefinition Width="76"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <TextBlock Text="预计" Grid.Column="0" FontSize="12" Foreground="#8E94A0"/>
-            <TextBlock x:Name="valExpect" Grid.Column="1" FontSize="12" Foreground="#C6FF3D" TextWrapping="Wrap"/>
-          </Grid>
-
-          <Border Height="1" Background="#1E2128" Margin="0,13,0,12"/>
-          <Button x:Name="btnPrep" Content="准备缓存（管线预热）" Height="34" FontSize="12"
-                  Background="#1A1D23" Foreground="#D6DAE2" BorderBrush="#24272E"/>
-          <Button x:Name="btnDlss" Content="下载 DLSS 文件" Height="34" FontSize="12" Margin="0,8,0,0"
-                  Background="#1A1D23" Foreground="#D6DAE2" BorderBrush="#24272E"/>
-          <Button x:Name="btnFsr" Content="下载 FSR 3（RTX 20/30、AMD 用）" Height="34" FontSize="12" Margin="0,8,0,0"
-                  Background="#1A1D23" Foreground="#D6DAE2" BorderBrush="#24272E"/>
-          <Button x:Name="btnLogs" Content="打开日志目录" Height="34" FontSize="12" Margin="0,8,0,0"
-                  Background="#1A1D23" Foreground="#D6DAE2" BorderBrush="#24272E"/>
-
-          <Border x:Name="taskBox" Margin="0,16,0,0" Visibility="Collapsed">
+      <!-- 左：预设 -->
+      <Border Grid.Column="0" Background="#0C0E12" BorderBrush="#1B1F26" BorderThickness="0,1,1,0">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,2,0">
+        <StackPanel Margin="16,14,14,14">
+          <TextBlock Text="预设" Style="{StaticResource Sec}" Margin="2,0,0,8"/>
+          <RadioButton x:Name="pr_quality" GroupName="preset" Style="{StaticResource Preset}">
             <StackPanel>
-              <TextBlock x:Name="txtTask" FontSize="12" FontWeight="SemiBold" Foreground="#FFB25E" Text="准备缓存"/>
-              <ProgressBar x:Name="prgTask" Height="7" Margin="0,7,0,0" Minimum="0" Maximum="100"
-                           Background="#1A1D23" BorderBrush="#24272E" BorderThickness="1"
-                           Foreground="#FF7A1A"/>
-              <TextBlock x:Name="txtTaskDetail" FontSize="11" Foreground="#8E94A0" Margin="0,6,0,0"
-                         TextWrapping="Wrap" Text=""/>
+              <TextBlock Text="画质优先" FontSize="14.5" FontWeight="SemiBold" Foreground="#F2F3F5"/>
+              <TextBlock x:Name="tg_quality" Text="4K · DLSS 质量 · 2X" FontSize="10.5" Foreground="#8E94A0" Margin="0,2,0,0"/>
+            </StackPanel>
+          </RadioButton>
+          <RadioButton x:Name="pr_fast" GroupName="preset" Style="{StaticResource Preset}">
+            <StackPanel>
+              <TextBlock Text="高帧优先" FontSize="14.5" FontWeight="SemiBold" Foreground="#F2F3F5"/>
+              <TextBlock x:Name="tg_fast" Text="4K · DLSS 平衡 · 3X" FontSize="10.5" Foreground="#8E94A0" Margin="0,2,0,0"/>
+            </StackPanel>
+          </RadioButton>
+          <RadioButton x:Name="pr_mid" GroupName="preset" Style="{StaticResource Preset}">
+            <StackPanel>
+              <TextBlock Text="中显存均衡" FontSize="14.5" FontWeight="SemiBold" Foreground="#F2F3F5"/>
+              <TextBlock x:Name="tg_mid" Text="12 GB · 性能 · 2X" FontSize="10.5" Foreground="#8E94A0" Margin="0,2,0,0"/>
+            </StackPanel>
+          </RadioButton>
+          <RadioButton x:Name="pr_small" GroupName="preset" Style="{StaticResource Preset}">
+            <StackPanel>
+              <TextBlock Text="小显存弱机" FontSize="14.5" FontWeight="SemiBold" Foreground="#F2F3F5"/>
+              <TextBlock x:Name="tg_small" Text="8 GB · Series S" FontSize="10.5" Foreground="#8E94A0" Margin="0,2,0,0"/>
+            </StackPanel>
+          </RadioButton>
+          <RadioButton x:Name="pr_debug" GroupName="preset" Style="{StaticResource Preset}">
+            <StackPanel>
+              <TextBlock Text="排查模式" FontSize="14.5" FontWeight="SemiBold" Foreground="#F2F3F5"/>
+              <TextBlock x:Name="tg_debug" Text="30 fps · 不插帧" FontSize="10.5" Foreground="#8E94A0" Margin="0,2,0,0"/>
+            </StackPanel>
+          </RadioButton>
+          <RadioButton x:Name="pr_custom" GroupName="preset" Style="{StaticResource Preset}">
+            <StackPanel>
+              <TextBlock Text="自定义" FontSize="14.5" FontWeight="SemiBold" Foreground="#F2F3F5"/>
+              <TextBlock x:Name="tg_custom" Text="全部参数自己调" FontSize="10.5" Foreground="#8E94A0" Margin="0,2,0,0"/>
+            </StackPanel>
+          </RadioButton>
+
+          <Border Background="#121419" BorderBrush="#1F232A" BorderThickness="1" CornerRadius="9" Padding="11,9" Margin="0,10,0,0">
+            <StackPanel>
+              <TextBlock x:Name="txtNote" Text="" FontSize="10.5" Foreground="#8E94A0" TextWrapping="Wrap" LineHeight="17"/>
+              <StackPanel Orientation="Horizontal" Margin="0,9,0,0">
+                <Ellipse x:Name="dotDirty" Width="6" Height="6" Fill="#FF7A1A" VerticalAlignment="Center" Margin="0,0,6,0" Visibility="Collapsed"/>
+                <TextBlock x:Name="txtDirty" Text="已修改" FontSize="10.5" Foreground="#FF7A1A" Visibility="Collapsed"/>
+              </StackPanel>
+              <Button x:Name="btnSavePreset" Content="存回这个预设" Margin="0,8,0,0" FontSize="11" Padding="10,6" Visibility="Collapsed"/>
             </StackPanel>
           </Border>
 
-          <TextBlock Text="游戏内 F1 仍可临时改；F3 看帧数。" FontSize="11" Foreground="#6E7480"
-                     TextWrapping="Wrap" LineHeight="17" Margin="0,12,0,0"/>
+          <Border Background="#0F1116" BorderBrush="#1B1F26" BorderThickness="1" CornerRadius="9" Padding="11,9" Margin="0,10,0,0">
+            <StackPanel>
+              <TextBlock Text="游戏目录" FontSize="10.5" Foreground="#6E7480"/>
+              <TextBlock x:Name="txtGame" Text="" FontSize="10.5" Foreground="#9AA1AD" TextWrapping="Wrap" Margin="0,3,0,6"/>
+              <Button x:Name="btnBrowse" Content="更换目录" FontSize="11" Padding="10,6"/>
+              <TextBlock Text="引擎目录" FontSize="10.5" Foreground="#6E7480" Margin="0,10,0,0"/>
+              <TextBlock x:Name="txtRoot" Text="" FontSize="10.5" Foreground="#9AA1AD" TextWrapping="Wrap" Margin="0,3,0,6"/>
+              <Button x:Name="btnRoot" Content="更换引擎目录" FontSize="11" Padding="10,6"/>
+            </StackPanel>
+          </Border>
         </StackPanel>
+        </ScrollViewer>
       </Border>
+
+      <!-- 右：全部参数 -->
+      <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="24,4,20,10">
+        <StackPanel>
+          <TextBlock Text="启动" Style="{StaticResource Sec}" Margin="2,6,0,8"/>
+          <UniformGrid Columns="3">
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="主机模式" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_console" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="帧率上限" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_fps" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,0,10"><TextBlock Text="流送预算" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_stream" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="显示模式" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_display" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="全屏刷新率" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_refresh" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,0,10"><TextBlock Text="输出分辨率" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_res" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="开场动画" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_intro" Style="{StaticResource Cmb}"/></StackPanel>
+          </UniformGrid>
+
+          <TextBlock Text="画面" Style="{StaticResource Sec}"/>
+          <UniformGrid Columns="3">
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="画面提升" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_upscaler" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="提升模式" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_upMode" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,0,10"><TextBlock Text="锐化" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_sharpen" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="插帧" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_fg" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="帧生成器" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_fgType" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,0,10"><TextBlock Text="Reflex" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_reflex" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="纹理细节" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_texDetail" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="曝光" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_exposure" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,0,10"><TextBlock Text="HDR10" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_hdr" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="第一人称" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_firstPer" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="画质档（写 settings.ini）" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_quality" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,0,10"><TextBlock Text="画质说明" Style="{StaticResource Lbl}"/><TextBlock Text="阴影/光照/反射/水面/植被等一起变" FontSize="10.5" Foreground="#6E7480" VerticalAlignment="Center" Height="32"/></StackPanel>
+          </UniformGrid>
+
+          <TextBlock Text="输入与界面" Style="{StaticResource Sec}"/>
+          <UniformGrid Columns="3">
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="控制方式" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_controls" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="按键提示" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_prompts" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,0,10"><TextBlock Text="界面语言" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_language" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="插帧解锁（MFG）" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_mfg" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="CPU 可见显存" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_cvv" Style="{StaticResource Cmb}"/></StackPanel>
+          </UniformGrid>
+
+          <TextBlock Text="性能与兼容" Style="{StaticResource Sec}"/>
+          <UniformGrid Columns="3">
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="预载线程" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_preload" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="管线等待" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_waitMs" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,0,10"><TextBlock Text="DS 解压线程" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_dsWorkers" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="DS 暂存" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_dsStage" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="内存回收" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_orphans" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,0,10"><TextBlock Text="标题看门狗" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_watchdog" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="显存堆 MiB" Style="{StaticResource Lbl}"/><ComboBox x:Name="cb_heapMb" Style="{StaticResource Cmb}"/></StackPanel>
+            <StackPanel Margin="0,0,12,10"><TextBlock Text="应用显存堆" Style="{StaticResource Lbl}"/><Button x:Name="btnHeap" Content="设置（需管理员）" Height="32" FontSize="11"/></StackPanel>
+          </UniformGrid>
+        </StackPanel>
+      </ScrollViewer>
     </Grid>
 
-    <Border Grid.Row="2" Background="#0E1014" BorderBrush="#1B1E24" BorderThickness="0,1,0,0" Padding="26,13,26,13">
-      <Grid>
+    <!-- 底部 -->
+    <Border Grid.Row="2" Background="#0C0E12" BorderBrush="#1B1F26" BorderThickness="0,1,0,0">
+      <Grid Margin="24,14,24,14">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="330"/>
           <ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
-        <TextBlock x:Name="txtStatus" Grid.Column="0" VerticalAlignment="Center" FontSize="12"
-                   Foreground="#8E94A0" TextTrimming="CharacterEllipsis" Text="选一套预设，点开始游戏。"/>
-        <Button x:Name="btnPlay" Grid.Column="1" Content="开始游戏" Height="42" Width="190"
-                FontSize="15" FontWeight="SemiBold" Foreground="#12100C" BorderThickness="0">
-          <Button.Background>
-            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-              <GradientStop Color="#FFB25E" Offset="0"/>
-              <GradientStop Color="#FF7A1A" Offset="1"/>
-            </LinearGradientBrush>
-          </Button.Background>
-        </Button>
+
+        <StackPanel VerticalAlignment="Center">
+          <TextBlock x:Name="txtStatus" Text="未运行" FontSize="13" Foreground="#D6DAE2"/>
+          <TextBlock x:Name="txtSub" Text="" FontSize="10.5" Foreground="#6E7480" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+
+        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="16,0,20,0" x:Name="prgBox" Visibility="Collapsed">
+          <Grid>
+            <TextBlock x:Name="txtProgLeft" Text="准备缓存" FontSize="10.5" Foreground="#8E94A0"/>
+            <TextBlock x:Name="txtProgRight" Text="0%" FontSize="10.5" Foreground="#C6FF3D" HorizontalAlignment="Right"/>
+          </Grid>
+          <ProgressBar x:Name="prg" Style="{StaticResource Bar}" Maximum="100" Value="0" Margin="0,6,0,4"/>
+          <TextBlock x:Name="txtProgSub" Text="" FontSize="10" Foreground="#6E7480" TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+
+        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button x:Name="btnLogs" Content="日志" Margin="0,0,8,0"/>
+          <Button x:Name="btnPrep" Content="准备缓存" Margin="0,0,8,0" ToolTip="LARP_PRELOAD=1，把之前玩过用到的管线补齐后自己退出"/>
+          <Button x:Name="btnPlay" Content="开始游戏" Style="{StaticResource Primary}"/>
+        </StackPanel>
       </Grid>
     </Border>
   </Grid>
-  </Viewbox>
 </Window>
 '@
 
 $win = [Windows.Markup.XamlReader]::Parse($xaml)
-foreach ($n in 'txtVersion','txtGame','btnBrowse','lstPresets','cmbConsole','cmbRes','cmbDlss','cmbFg','cmbFgType',
-               'cmbFps','cmbAmbient','cmbSpec','cmbAir','cmbModel','btnPlay','btnPrep','btnDlss','btnFsr','btnLogs','taskBox','txtTask','prgTask','txtTaskDetail',
-               'txtStatus','valEngine','valWarm','valDlss','valExpect',
-               'chipGame','chipGameText','chipExe','chipExeText','chipDlss','chipDlssText','chipWarm','chipWarmText',
-               'bannerBox') {
-    Set-Variable -Name $n -Scope Script -Value $win.FindName($n)
+$script:ui = @{}
+foreach ($n in 'txtVer','txtGpu','txtGame','txtRoot','btnBrowse','btnRoot','txtNote','txtDirty','dotDirty','btnSavePreset',
+               'txtStatus','txtSub','btnPlay','btnPrep','btnLogs','btnHeap','prg','prgBox','txtProgLeft','txtProgRight','txtProgSub','bannerBox') {
+    $script:ui[$n] = $win.FindName($n)
 }
+foreach ($k in $script:fields.Keys) { $script:ui["cb_$k"] = $win.FindName("cb_$k") }
+foreach ($p in $script:presets) { $script:ui["pr_$($p.id)"] = $win.FindName("pr_$($p.id)") }
 
-if ($script:bannerPath) {
+$banner = Join-Path $script:here 'assets\banner.png'
+if (Test-Path $banner) {
     $img = New-Object System.Windows.Media.Imaging.BitmapImage
-    $img.BeginInit(); $img.UriSource = [Uri]$script:bannerPath; $img.CacheOption = 'OnLoad'; $img.EndInit()
+    $img.BeginInit(); $img.UriSource = [Uri]$banner; $img.CacheOption = 'OnLoad'; $img.EndInit()
     $brush = New-Object System.Windows.Media.ImageBrush $img
     $brush.Stretch = 'UniformToFill'
-    $bannerBox.Background = $brush
-}
-$txtVersion.Text = $script:version
-
-# ---------- 下拉项 ----------
-function New-Items($pairs) {
-    $list = New-Object System.Collections.ArrayList
-    foreach ($p in $pairs) {
-        [void]$list.Add([pscustomobject]@{ Text=$p[0]; Tag=$p[1] })
-    }
-    return $list
+    $script:ui.bannerBox.Background = $brush
 }
 
-$script:consoleItems = New-Items @(@('Series X（完整画质）','series-x'), @('Series S（更快）','series-s'))
-$script:resXItems    = New-Items @(@('2560×1440','1440'), @('1080p → 1440p','1080to1440'), @('4K 3840×2160','4k'))
-$script:resSItems    = New-Object System.Collections.ArrayList
-[void]$script:resSItems.Add([pscustomobject]@{ Text='1280×720（游戏原生）'; Tag='720' })
-$script:dlssItems    = New-Items @(@('质量（最清晰）','quality'), @('平衡','balanced'), @('性能','performance'), @('DLAA（原生）','dlaa'), @('关','off'))
-$script:fgItems      = New-Items @(@('关','0'), @('2X','2'), @('3X','3'), @('4X','4'), @('6X','6'))
-$script:fgTypeItems  = New-Items @(@('自动','auto'), @('DLSS 插帧','dlss'), @('FSR 3（老卡）','fsr'))
-$script:fpsItems     = New-Items @(@('不限','1000'), @('120','120'), @('60','60'), @('30（游戏原生）','30'))
-$script:ambientItems = New-Items @(@('0.8（默认）','0.8'), @('0.5（更暗更实）','0.5'), @('1','1'), @('关（可能全黑）',''))
-$script:specItems    = New-Items @(@('关（无地面白光）',''), @('开（反射补天光）','1'))
-$script:airItems     = New-Items @(@('1（压黄雾）','1'), @('1.5（默认）','1.5'), @('2','2'), @('不限制（最黄）',''))
-
-foreach ($pair in @(
-    @($cmbConsole,$script:consoleItems), @($cmbRes,$script:resXItems), @($cmbDlss,$script:dlssItems),
-    @($cmbFg,$script:fgItems), @($cmbFgType,$script:fgTypeItems), @($cmbFps,$script:fpsItems),
-    @($cmbAmbient,$script:ambientItems), @($cmbSpec,$script:specItems), @($cmbAir,$script:airItems),
-    @($cmbModel,$(New-Items @(@('默认',''), @('K（推荐）','k'), @('M','m'), @('J','j'))))
-)) {
-    $cb = $pair[0]
-    $cb.DisplayMemberPath = 'Text'
-    $cb.ItemsSource = $pair[1]
-    $cb.SelectedIndex = 0
-}
-
-# ---------- 通用 ----------
+# ---------------------------------------------------------------- 工具
 function Show-Error([string]$msg) {
-    [System.Windows.MessageBox]::Show($msg, 'VIC-NV 启动器', 'OK', 'Warning') | Out-Null
-}
-function Select-Tag($combo, [string]$tag) {
-    for ($i = 0; $i -lt $combo.Items.Count; $i++) {
-        if ([string]$combo.Items[$i].Tag -eq $tag) { $combo.SelectedIndex = $i; return }
-    }
-    $combo.SelectedIndex = 0
-}
-function Get-Tag($combo) { return [string]$combo.SelectedItem.Tag }
-
-function Get-GameExe([string]$dir) {
-    if (-not $dir -or -not (Test-Path $dir)) { return $null }
-    $direct = Join-Path $dir 'game_scarlett_master.exe'
-    if (Test-Path $direct) { return $direct }
-    $hit = Get-ChildItem -Path $dir -Filter 'game_scarlett_master.exe' -File -Recurse -Depth 2 -ErrorAction SilentlyContinue |
-           Select-Object -First 1
-    if ($hit) { return $hit.FullName }
-    return $null
-}
-function Get-Engine { Join-Path $script:repo 'target\release\victory.exe' }
-function Test-Dlss {
-    foreach ($p in @(
-        (Join-Path $script:repo 'nvidia-sdk\Streamline\bin\x64\sl.interposer.dll'),
-        (Join-Path $script:here 'nvidia-sdk\Streamline\bin\x64\sl.interposer.dll'),
-        (Join-Path $env:LOCALAPPDATA 'victory\nvidia-sdk\Streamline\bin\x64\sl.interposer.dll')
-    )) {
-        if (Test-Path $p) { return $true }
-    }
-    return $false
+    [void][System.Windows.MessageBox]::Show($msg, 'GTA VI 启动器', 'OK', 'Warning')
 }
 
-function Test-Fsr {
-    foreach ($p in @(
-        (Join-Path $script:repo 'amd-sdk\FidelityFX\bin\amd_fidelityfx_framegeneration_dx12.dll'),
-        (Join-Path $script:repo 'amd-sdk\FidelityFX\bin\amd_fidelityfx_loader_dx12.dll')
-    )) {
-        if (Test-Path $p) { return $true }
+function Resolve-Root {
+    $cands = @()
+    if ($script:cfg.larpRoot) { $cands += [string]$script:cfg.larpRoot }
+    $up = Split-Path -Parent $script:here
+    $cands += @(
+        (Join-Path $script:here 'Larp'),
+        (Join-Path $script:here 'larp'),
+        (Join-Path $up 'Larp'),
+        (Join-Path $up 'larp'),
+        (Join-Path $up 'larp-pkg\Larp')
+    )
+    foreach ($c in $cands) {
+        if ($c -and (Test-Path (Join-Path $c 'bin\larp.exe'))) { return (Resolve-Path $c).Path }
     }
-    return $false
-}
-
-function Get-GpuName {
-    try {
-        $vc = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue |
-              Sort-Object -Property AdapterRAM -Descending | Select-Object -First 1
-        if ($vc) { return $vc.Name }
-    } catch { }
     return ''
 }
 
-function Get-FgCapability([string]$gpu) {
-    if ($gpu -match 'RTX\s*50') { return 'DLSS 插帧（最高 6X）' }
-    if ($gpu -match 'RTX\s*40') { return 'DLSS 插帧（2X）' }
-    if ($gpu -match 'RTX\s*(20|30)') { return 'FSR 3 插帧（2X，需下载 FSR）' }
-    if ($gpu -match 'GeForce') { return 'FSR 3 插帧（可能不支持）' }
-    return 'FSR 3 插帧（2X，需下载 FSR）'
+function Get-Root { [string]$script:cfg.larpRoot }
+
+function Get-GameDir {
+    $f = Join-Path (Get-Root) 'game-dir.txt'
+    if (Test-Path $f) { $d = (Get-Content $f -TotalCount 1).Trim(); if ($d) { return $d } }
+    return ''
 }
-function Get-WarmCount {
-    $p = Join-Path $env:LOCALAPPDATA 'victory\cache\pipelines\warm-done.txt'
-    if (Test-Path $p) { return (Get-Content $p -ErrorAction SilentlyContinue | Measure-Object).Count }
-    return 0
+function Get-GameExe {
+    $d = Get-GameDir; if (-not $d) { return '' }
+    return (Join-Path $d 'game_scarlett_master.exe')
 }
 
-function Set-Chip($border, $text, [bool]$ok, [string]$label) {
-    if ($ok) {
-        $border.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(26,38,22))
-        $border.BorderBrush = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(90,130,60))
-        $text.Foreground = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(198,255,61))
-        $text.Text = "$label · 就绪"
-    } else {
-        $border.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(36,22,16))
-        $border.BorderBrush = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(120,60,30))
-        $text.Foreground = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromRgb(255,178,94))
-        $text.Text = "$label · 缺失"
+function Fill-Combo($cb, $pairs, [string]$value) {
+    $cb.Items.Clear()
+    foreach ($p in $pairs) {
+        $it = New-Object System.Windows.Controls.ComboBoxItem
+        $it.Content = $p[1]; $it.Tag = $p[0]
+        [void]$cb.Items.Add($it)
+    }
+    $hit = $null
+    foreach ($it in $cb.Items) { if ([string]$it.Tag -eq $value) { $hit = $it; break } }
+    if ($null -eq $hit -and $cb.Items.Count) { $hit = $cb.Items[0] }
+    $cb.SelectedItem = $hit
+}
+function Read-Combo($cb) {
+    if ($cb.SelectedItem) { return [string]$cb.SelectedItem.Tag }
+    return ''
+}
+
+function Set-Form($v) {
+    foreach ($k in $script:fields.Keys) {
+        $cb = $script:ui["cb_$k"]
+        if (-not $cb) { continue }
+        $val = if ($v.ContainsKey($k)) { [string]$v[$k] } else { $script:fields[$k].def }
+        Fill-Combo $cb $script:fields[$k].pairs $val
+    }
+}
+function Read-Form {
+    $h = @{}
+    foreach ($k in $script:fields.Keys) {
+        $cb = $script:ui["cb_$k"]
+        if ($cb) { $h[$k] = Read-Combo $cb }
+    }
+    return $h
+}
+
+function Get-PresetById([string]$id) { return ($script:presets | Where-Object id -eq $id | Select-Object -First 1) }
+function Get-CurrentPreset { return (Get-PresetById $script:cfg.selected) }
+
+function Mark-Dirty([bool]$on) {
+    $script:ui.dotDirty.Visibility = if ($on) { 'Visible' } else { 'Collapsed' }
+    $script:ui.txtDirty.Visibility = if ($on) { 'Visible' } else { 'Collapsed' }
+    $script:ui.btnSavePreset.Visibility = if ($on) { 'Visible' } else { 'Collapsed' }
+}
+function Test-Dirty {
+    $p = Get-CurrentPreset
+    if (-not $p) { return $false }
+    $cur = Read-Form
+    foreach ($k in $cur.Keys) {
+        $old = if ($p.v.ContainsKey($k)) { [string]$p.v[$k] } else { $script:fields[$k].def }
+        if ([string]$cur[$k] -ne $old) { return $true }
+    }
+    return $false
+}
+
+function Update-PresetTags {
+    foreach ($p in $script:presets) {
+        $tb = $win.FindName("tg_$($p.id)")
+        if (-not $tb) { continue }
+        $v = $p.v
+        $res = if ($v.res -eq 'default') { '默认' } else { $v.res }
+        $up = switch ($v.upscaler) { 'dlss' { 'DLSS' } 'fsr' { 'FSR' } 'off' { '无提升' } default { $v.upscaler } }
+        $md = switch ($v.upMode) { 'quality' { '质量' } 'balanced' { '平衡' } 'performance' { '性能' } 'ultra performance' { '极速' } 'ultra quality' { '极致' } 'native' { '原生' } default { '' } }
+        $fg = if ($v.fg -eq 'off') { '不插帧' } else { $v.fg }
+        $tb.Text = "$res · $up $md · $fg"
     }
 }
 
-function Update-State {
-    $game = $txtGame.Text.Trim()
-    $gameExe = Get-GameExe $game
-    $engine = Get-Engine
-    $hasDlss = Test-Dlss
-    $warm = Get-WarmCount
-
-    Set-Chip $chipGame $chipGameText ([bool]$gameExe) '本体'
-    Set-Chip $chipExe $chipExeText (Test-Path $engine) '运行时'
-    Set-Chip $chipDlss $chipDlssText $hasDlss 'DLSS'
-    Set-Chip $chipWarm $chipWarmText ($warm -gt 0) '管线库'
-
-    $valEngine.Text = if (Test-Path $engine) { (Split-Path $engine -Leaf) } else { '缺失' }
-    $valWarm.Text = if ($warm -gt 0) { ('{0:N0} 条已预热' -f $warm) } else { '未预热' }
-    $valDlss.Text = if ($hasDlss) { '已就位' } else { '未下载' }
-
-    $fg = Get-Tag $cmbFg
-    $dlss = Get-Tag $cmbDlss
-    if (-not $hasDlss) { $valExpect.Text = '需先下载 DLSS / FSR' }
-    elseif ($dlss -eq 'off') { $valExpect.Text = '无插帧（DLSS 关）' }
-    elseif ($fg -eq '0') { $valExpect.Text = '可开插帧（F1 里切）' }
-    else { $valExpect.Text = $fg + 'X · ' + (Get-FgCapability (Get-GpuName)) }
-}
-
-function Apply-Preset($p) {
-    Select-Tag $cmbConsole $p.Console
-    Update-ResItems
-    if ($p.Console -eq 'series-x') { Select-Tag $cmbRes $p.ResX } else { Select-Tag $cmbRes $p.ResS }
-    Select-Tag $cmbDlss $p.Dlss
-    Select-Tag $cmbModel $p.Model
-    Select-Tag $cmbFg $p.Fg
-    Select-Tag $cmbFgType $p.FgType
-    Select-Tag $cmbFps $p.Fps
-    Select-Tag $cmbAmbient $p.Ambient
-    Select-Tag $cmbSpec $p.Spec
-    Select-Tag $cmbAir $p.Air
-    $script:presetRoom = $p.Room
-    $script:presetReady = $p.Ready
-}
-
-function Update-ResItems {
-    $isS = ((Get-Tag $cmbConsole) -eq 'series-s')
-    if ($isS) {
-        $cmbRes.ItemsSource = $script:resSItems
-    } else {
-        $cmbRes.ItemsSource = $script:resXItems
+# ---------------------------------------------------------------- 显卡 / 缓存
+function Get-GpuInfo {
+    $o = [ordered]@{ name = '未知显卡'; vram = 0; driver = '' }
+    $smi = 'C:\Windows\System32\nvidia-smi.exe'
+    if (Test-Path $smi) {
+        try {
+            $line = & $smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>$null | Select-Object -First 1
+            if ($line -match '^(.*?),\s*(\d+)\s*MiB,\s*([\d.]+)') {
+                $o.name = $Matches[1].Replace('NVIDIA GeForce ', '')
+                $o.vram = [int]([double]$Matches[2] / 1024)
+                $o.driver = $Matches[3]
+            }
+        } catch { }
     }
+    return $o
 }
 
-function Read-Settings {
-    @{
-        game    = $txtGame.Text
-        preset  = $lstPresets.SelectedIndex
-        console = Get-Tag $cmbConsole
-        res     = Get-Tag $cmbRes
-        dlss    = Get-Tag $cmbDlss
-        fg      = Get-Tag $cmbFg
-        fgtype  = Get-Tag $cmbFgType
-        fps     = Get-Tag $cmbFps
-        ambient = Get-Tag $cmbAmbient
-        spec    = Get-Tag $cmbSpec
-        air     = Get-Tag $cmbAir
-        model   = Get-Tag $cmbModel
+function Get-CacheStats {
+    $cache = Join-Path (Get-Root) 'cache'
+    $sh = 0; $pl = 0; $mb = 0
+    foreach ($p in 'shaders', 'pipelines') {
+        $d = Join-Path $cache $p
+        if (Test-Path $d) {
+            $f = Get-ChildItem $d -Recurse -File -ErrorAction SilentlyContinue
+            if ($p -eq 'shaders') { $sh = @($f).Count } else { $pl = @($f).Count }
+            $mb += ((($f | Measure-Object Length -Sum).Sum) / 1MB)
+        }
     }
+    return [pscustomobject]@{ shaders = $sh; pipelines = $pl; mb = [int]$mb }
 }
-function Save-Cfg {
-    New-Item -ItemType Directory -Force $script:cfgDir | Out-Null
-    (Read-Settings) | ConvertTo-Json | Set-Content -Path $script:cfgFile -Encoding UTF8
+
+# ---------------------------------------------------------------- 应用参数
+function Write-QualityIni([string]$level, [string]$root) {
+    if ($level -eq 'default') { return $null }
+    $data = Join-Path $root 'data'
+    if (-not (Test-Path $data)) { return 'no-data' }
+    $dir = Get-ChildItem $data -Directory -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path (Join-Path $_.FullName 'settings.ini') } | Select-Object -First 1
+    if (-not $dir) { return 'no-ini' }
+    $ini = Join-Path $dir.FullName 'settings.ini'
+    $bak = "$ini.bak"
+    if (-not (Test-Path $bak)) { Copy-Item $ini $bak -Force }
+
+    $text = [IO.File]::ReadAllText($ini, (New-Object System.Text.UTF8Encoding($false)))
+    $lod = switch ($level) { 'low' { '0.5' } 'medium' { '0.75' } 'high' { '1.5' } 'ultra' { '2' } default { '1' } }
+    foreach ($k in $script:qualityKeys.Keys) {
+        $val = $level
+        $text = [regex]::Replace($text, "(?m)^($([regex]::Escape($k))\s*=\s*).*$", "`${1}$val")
+    }
+    $text = [regex]::Replace($text, '(?m)^(lod_scale\s*=\s*).*$', "`${1}$lod")
+    $text = [regex]::Replace($text, '(?m)^(tex_lod_scale_global\s*=\s*).*$', "`${1}$lod")
+    [IO.File]::WriteAllText($ini, $text, (New-Object System.Text.UTF8Encoding($false)))
+    return $ini
 }
-function Load-Cfg {
-    if (-not (Test-Path $script:cfgFile)) { return $false }
+
+function Set-LaunchEnv($v) {
+    Get-ChildItem env:LARP_* -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
+    $root = Get-Root
+    $env:LARP_CACHE_DIR      = Join-Path $root 'cache'
+    $env:LARP_DATA_DIR       = Join-Path $root 'data'
+    $env:LARP_DLSS_PATH      = Join-Path $root 'bin\dlss'
+    $env:LARP_FSR_PATH       = Join-Path $root 'bin\fsr'
+    $env:LARP_SHADER_REPLACE = Join-Path $root 'bin\shader-replace'
+    $env:LARP_DS_TRIGGERS    = '1'
+    $env:LARP_TRAINER        = '1'
+
+    foreach ($k in $script:fields.Keys) {
+        $envName = $script:fields[$k].env
+        if (-not $envName) { continue }
+        $val = [string]$v[$k]
+        if ([string]::IsNullOrEmpty($val) -or $val -eq 'default') { continue }
+        Set-Item -Path "env:$envName" -Value $val
+    }
+    # 控制方式连带按键提示
+    if ($v.controls -eq 'mnk' -and (-not $v.prompts -or $v.prompts -eq 'auto')) { $env:LARP_PROMPTS = 'keys' }
+}
+
+function Build-Args($v) {
+    $exe = Get-GameExe
+    $a = @('run', "`"$exe`"", '--execute')
+    if ($v.console -eq 'series-s') { $a += @('--console', 'series-s') }
+    if ($v.stream -and $v.stream -ne 'default') { $a += @('--stream-budget', $v.stream) }
+    $a += '--'
+    if ($v.intro -ne '0') { $a += '-skipToIIS' }
+    return $a
+}
+
+# ---------------------------------------------------------------- 运行
+function Set-Busy([bool]$busy) {
+    $script:ui.btnPlay.IsEnabled = -not $busy
+    $script:ui.btnPrep.IsEnabled = -not $busy
+    $script:ui.btnBrowse.IsEnabled = -not $busy
+    $script:ui.btnRoot.IsEnabled = -not $busy
+    $script:ui.btnHeap.IsEnabled = -not $busy
+}
+
+function Start-Run([switch]$Prewarm) {
+    if ($script:proc) {
+        try { $script:proc.Refresh(); if (-not $script:proc.HasExited) { Show-Error '已经在跑了。'; return } } catch { }
+    }
+    $root = Get-Root
+    $exe = Join-Path $root 'bin\larp.exe'
+    if (-not (Test-Path $exe)) { Show-Error "找不到 larp.exe：$exe"; return }
+    $game = Get-GameExe
+    if (-not $game -or -not (Test-Path $game)) { Show-Error '找不到游戏。点「更换目录」指定含 game_scarlett_master.exe 的目录。'; return }
+
+    $v = Read-Form
+    $p = Get-CurrentPreset
+    if ($p) { foreach ($k in $v.Keys) { $p.v[$k] = $v[$k] } }
+    Update-PresetTags
+    Save-Cfg
+
+    Set-LaunchEnv $v
+    $q = Write-QualityIni $v.quality $root
+    if ($Prewarm) { $env:LARP_PRELOAD = '1' } else { Remove-Item env:LARP_PRELOAD -ErrorAction SilentlyContinue }
+
+    $logs = Join-Path $root 'logs'
+    New-Item -ItemType Directory -Force -Path $logs | Out-Null
+    $kind = if ($Prewarm) { 'preload' } else { 'launcher' }
+    $script:logFile = Join-Path $logs ('{0}-{1:yyyyMMdd-HHmmss}.log' -f $kind, (Get-Date))
+    Remove-Item "$($script:logFile).err" -ErrorAction SilentlyContinue
+
+    $argv = Build-Args $v
     try {
-        $c = Get-Content $script:cfgFile -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($c.game) { $txtGame.Text = $c.game }
-        if ($null -ne $c.preset) { $lstPresets.SelectedIndex = [int]$c.preset }
-        Select-Tag $cmbConsole ([string]$c.console)
-        Update-ResItems
-        Select-Tag $cmbRes ([string]$c.res)
-        Select-Tag $cmbDlss ([string]$c.dlss)
-        Select-Tag $cmbFg ([string]$c.fg)
-        Select-Tag $cmbFgType ([string]$c.fgtype)
-        Select-Tag $cmbFps ([string]$c.fps)
-        Select-Tag $cmbAmbient ([string]$c.ambient)
-        Select-Tag $cmbSpec ([string]$c.spec)
-        Select-Tag $cmbAir ([string]$c.air)
-        Select-Tag $cmbModel ([string]$c.model)
-        return $true
-    } catch { return $false }
+        $script:proc = Start-Process -FilePath $exe -ArgumentList $argv -WorkingDirectory $root `
+            -WindowStyle Hidden -RedirectStandardOutput $script:logFile `
+            -RedirectStandardError "$($script:logFile).err" -PassThru
+    } catch {
+        Show-Error "启动失败：$($_.Exception.Message)"
+        return
+    }
+
+    $script:busyKind = $kind
+    Set-Busy $true
+    if ($Prewarm) {
+        $script:ui.prgBox.Visibility = 'Visible'
+        $script:ui.prg.Value = 0
+        $script:ui.txtProgLeft.Text = '准备缓存'
+        $script:ui.txtStatus.Text = '准备缓存中'
+        $script:ui.txtStatus.Foreground = '#C6FF3D'
+    } else {
+        $script:ui.prgBox.Visibility = 'Collapsed'
+        $script:ui.txtStatus.Text = '启动中'
+        $script:ui.txtStatus.Foreground = '#D6DAE2'
+    }
+    $sub = (($argv -join ' ') -replace '"', '')
+    if ($q -and $q -notlike 'no-*') { $sub += '   ·   画质档已写入 settings.ini' }
+    $script:ui.txtSub.Text = $sub
 }
 
-function Write-VictorySettings {
-    $s = Read-Settings
-    $lines = New-Object System.Collections.Generic.List[string]
-    $lines.Add('VICTORY_DSTORAGE_IO = overlapped')
-    $lines.Add('VICTORY_MENU_CONSOLE = ' + $s.console)
-    if ($s.console -ne 'series-s') { $lines.Add('VICTORY_MENU_RES = ' + $s.res) }
-    $lines.Add('VICTORY_MENU_DLSS = ' + $s.dlss)
-    $lines.Add('VICTORY_MENU_FRAMEGEN = ' + $s.fg)
-    $lines.Add('VICTORY_MENU_FG_TYPE = ' + $s.fgtype)
-    $lines.Add('VICTORY_MENU_FPS = ' + $s.fps)
-    $lines.Add('VICTORY_DLSS_PRESET = ' + $s.model)
-    $lines.Add('VICTORY_AMBIENT = ' + $s.ambient)
-    $lines.Add('VICTORY_AMBIENT_SPECULAR = ' + $s.spec)
-    $lines.Add('VICTORY_AMBIENT_AIR = ' + $s.air)
-    $lines.Add('VICTORY_AMBIENT_SHADE = 1.6,0.8')
-    $room = if ($script:presetRoom) { $script:presetRoom } else { '86' }
-    $lines.Add('VICTORY_TEXTURE_ROOM_PERCENT = ' + $room)
-    Set-Content -Path $script:settingsFile -Value $lines -Encoding ASCII
+# ---------------------------------------------------------------- 刷新
+function Update-Live {
+    $script:tick++
+    $running = $false
+    if ($script:proc) {
+        try { $script:proc.Refresh(); $running = -not $script:proc.HasExited } catch { $running = $false }
+    }
+
+    if ($running -and $script:busyKind -eq 'preload' -and ($script:tick % 3 -eq 0)) {
+        $c = Get-CacheStats
+        $ts = [double]$script:cfg.targets.shaders
+        $tp = [double]$script:cfg.targets.pipelines
+        $known = ($tp -gt 0 -or $ts -gt 0)
+        if (-not $known) {
+            $script:ui.prg.Visibility = 'Collapsed'
+            $script:ui.txtProgLeft.Text = '准备缓存（第一次不显示百分比）'
+            $script:ui.txtProgRight.Text = ''
+            $script:ui.txtProgSub.Text = "着色器 $('{0:N0}' -f $c.shaders)　管线 $('{0:N0}' -f $c.pipelines)　$($c.mb) MB"
+        } else {
+            $script:ui.prg.Visibility = 'Visible'
+            $ps = if ($ts -gt 0) { [Math]::Min(1.0, [double]$c.shaders / $ts) } else { 0.0 }
+            $pp = if ($tp -gt 0) { [Math]::Min(1.0, [double]$c.pipelines / $tp) } else { 0.0 }
+            # 预热主要补管线，进度按管线算；没有目标数时退回着色器
+            $ratio = if ($tp -gt 0) { $pp } else { $ps }
+            $pct = [int][Math]::Round($ratio * 100.0)
+            if ($pct -gt 99) { $pct = 99 }
+            $script:ui.prg.Value = $pct
+            $script:ui.txtProgLeft.Text = '准备缓存'
+            $script:ui.txtProgRight.Text = "$pct%"
+            $script:ui.txtProgSub.Text = "着色器 $('{0:N0}' -f $c.shaders) / $('{0:N0}' -f [int]$ts)　管线 $('{0:N0}' -f $c.pipelines) / $('{0:N0}' -f [int]$tp)　$($c.mb) MB"
+        }
+        $script:ui.txtStatus.Text = '准备缓存中 · 跑完会自己退出'
+    }
+
+    if ($script:proc -and -not $running) {
+        $code = '?'
+        try { $code = $script:proc.ExitCode } catch { }
+        $script:proc = $null
+        Set-Busy $false
+        # 从日志里学真实管线总数（larp 收尾会打 made=N），下次预热就能算百分比
+        $made = 0
+        try {
+            if ($script:logFile -and (Test-Path $script:logFile)) {
+                foreach ($line in (Get-Content $script:logFile -Tail 120 -ErrorAction SilentlyContinue)) {
+                    $clean = ($line -replace "`e\[[0-9;]*m", '')
+                    $mm = [regex]::Match($clean, 'made=(\d+)')
+                    if ($mm.Success) { $made = [int]$mm.Groups[1].Value }
+                }
+            }
+        } catch { }
+        if ($made -gt $script:cfg.targets.pipelines) { $script:cfg.targets.pipelines = $made }
+        if ($script:busyKind -eq 'preload') {
+            $script:ui.prg.Visibility = 'Visible'
+            $script:ui.prg.Value = 100
+            $script:ui.txtProgRight.Text = '100%'
+            $c = Get-CacheStats
+            if ($c.shaders -gt $script:cfg.targets.shaders) { $script:cfg.targets.shaders = $c.shaders }
+            if ($c.pipelines -gt $script:cfg.targets.pipelines) { $script:cfg.targets.pipelines = $c.pipelines }
+            Save-Cfg
+            $script:ui.txtProgSub.Text = "着色器 $('{0:N0}' -f $c.shaders)　管线 $('{0:N0}' -f $c.pipelines)　$($c.mb) MB"
+            $script:ui.txtStatus.Text = "准备缓存结束（代码 $code）"
+            $script:ui.txtStatus.Foreground = '#C6FF3D'
+        } else {
+            $script:ui.txtStatus.Text = "已退出（代码 $code）"
+            $script:ui.txtStatus.Foreground = '#8E94A0'
+            $script:ui.txtSub.Text = "日志：$([IO.Path]::GetFileName($script:logFile))"
+        }
+        $script:busyKind = ''
+    } elseif ($running) {
+        if (-not $script:logFile -or -not (Test-Path $script:logFile)) { return }
+        $tail = Get-Content $script:logFile -Tail 40 -Encoding UTF8 -ErrorAction SilentlyContinue
+        if (-not $tail) { return }
+        $m = $null; $mLine = ''
+        foreach ($l in $tail) {
+            $clean = ($l -replace "`e\[[0-9;]*m", '')
+            $mm = [regex]::Match($clean, '([\d.]+) fps, ([\d.]+) ms/frame')
+            if ($mm.Success) { $m = $mm; $mLine = $clean }
+        }
+        if ($m -and $script:busyKind -eq 'launcher') {
+            $d = [regex]::Match($mLine, '(\d+) draws/frame')
+            $dText = if ($d.Success) { " · $('{0:N0}' -f [int]$d.Groups[1].Value) draws" } else { '' }
+            $script:ui.txtStatus.Text = "运行中 · $($m.Groups[1].Value) fps · $($m.Groups[2].Value) ms$dText"
+            $script:ui.txtStatus.Foreground = '#C6FF3D'
+        }
+    }
 }
 
-# ---------- 事件 ----------
-$lstPresets.ItemsSource = $script:presets
-$lstPresets.SelectedIndex = 0
-$txtGame.Text = 'F:\game\GTA6.Xbox.v1.0.2.1-CYBERLEEK'
-
-$script:loading = $true
-$null = Load-Cfg
-if ($lstPresets.SelectedIndex -lt 0) { $lstPresets.SelectedIndex = 0 }
-Apply-Preset $script:presets[$lstPresets.SelectedIndex]
-$script:loading = $false
-Update-State
-Save-Cfg
-
-$lstPresets.Add_SelectionChanged({
-    if ($script:loading) { return }
-    $script:loading = $true
-    if ($lstPresets.SelectedIndex -ge 0) { Apply-Preset $script:presets[$lstPresets.SelectedIndex] }
-    $script:loading = $false
-    Save-Cfg; Update-State
-})
-
-$cmbConsole.Add_SelectionChanged({
-    if ($script:loading) { return }
-    $old = Get-Tag $cmbRes
-    Update-ResItems
-    if ($script:loading) { return }
-    Select-Tag $cmbRes $old
-    Save-Cfg; Update-State
-})
-
-foreach ($cb in @($cmbRes,$cmbDlss,$cmbFg,$cmbFgType,$cmbFps,$cmbAmbient,$cmbSpec,$cmbAir,$cmbModel)) {
-    $cb.Add_SelectionChanged({ if (-not $script:loading) { Save-Cfg; Update-State } })
-}
-$txtGame.Add_TextChanged({ try { Save-Cfg } catch { }; try { Update-State } catch { } })
-
-$btnBrowse.Add_Click({
+# ---------------------------------------------------------------- 初始化
+# 引擎目录：先认配置，再按常见位置找；都没有就让人选
+$script:cfg.larpRoot = Resolve-Root
+if (-not $script:cfg.larpRoot) {
     $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-    $dlg.Description = '选游戏目录（里面应该有 game_scarlett_master.exe）'
-    if ($dlg.ShowDialog() -eq 'OK') { $txtGame.Text = $dlg.SelectedPath }
+    $dlg.Description = '选择 Larp 文件夹（里面要有 bin\larp.exe）'
+    if ($dlg.ShowDialog() -eq 'OK' -and (Test-Path (Join-Path $dlg.SelectedPath 'bin\larp.exe'))) {
+        $script:cfg.larpRoot = (Resolve-Path $dlg.SelectedPath).Path
+    } else {
+        [void][System.Windows.MessageBox]::Show("没找到 larp 引擎。`n`n先把 larp 的完整包（v1.1.7 windows-nvidia FULL）解压出来，再在启动器里选它的 Larp 文件夹。", 'GTA VI 启动器')
+        exit 1
+    }
+    Save-Cfg
+}
+
+Set-Form ((Get-PresetById $script:cfg.selected).v)
+Update-PresetTags
+
+function Get-VersionText {
+    $f = Join-Path (Get-Root) 'BUILD.txt'
+    if (Test-Path $f) {
+        $l = (Get-Content $f -TotalCount 1).Trim()
+        if ($l -match '(larp v[\d.]+)') { return $Matches[1] }
+    }
+    return 'larp'
+}
+
+$script:ui.txtVer.Text = (Get-VersionText)
+$g = Get-GpuInfo
+$script:ui.txtGpu.Text = if ($g.vram -gt 0) { "$($g.name) · $($g.vram) GB · $($g.driver)" } else { $g.name }
+$script:ui.txtGame.Text = (Get-GameDir)
+$script:ui.txtRoot.Text = (Get-Root)
+
+# 首次：没有目标数就从备份缓存推一个
+if ((Test-Path (Join-Path $script:here 'launcher.json')) -eq $false) {
+    $bak = Join-Path (Split-Path -Parent (Get-Root)) 'Larp-v1.1.4\cache'
+    if (Test-Path $bak) {
+        $sh = @(Get-ChildItem (Join-Path $bak 'shaders') -Recurse -File -EA SilentlyContinue).Count
+        $pl = @(Get-ChildItem (Join-Path $bak 'pipelines') -Recurse -File -EA SilentlyContinue).Count
+        if ($sh -gt 0) { $script:cfg.targets.shaders = $sh }
+        if ($pl -gt 0) { $script:cfg.targets.pipelines = $pl }
+    }
+}
+
+# 事件
+foreach ($p in $script:presets) {
+    $rb = $script:ui["pr_$($p.id)"]
+    $rb.Add_Checked({
+        $id = ($this.Name -replace '^pr_', '')
+        $script:cfg.selected = $id
+        $pp = Get-PresetById $id
+        Set-Form $pp.v
+        $script:ui.txtNote.Text = $pp.note
+        Mark-Dirty $false
+        Update-PresetTags
+        Save-Cfg
+    })
+}
+
+foreach ($k in $script:fields.Keys) {
+    $cb = $script:ui["cb_$k"]
+    if ($cb) { $cb.Add_SelectionChanged({ Mark-Dirty (Test-Dirty) }) }
+}
+
+$script:ui.btnSavePreset.Add_Click({
+    $id = $script:cfg.selected
+    $p = Get-PresetById $id
+    $v = Read-Form
+    foreach ($k in $v.Keys) { $p.v[$k] = $v[$k] }
+    Update-PresetTags
+    Mark-Dirty $false
+    Save-Cfg
+    $script:ui.txtNote.Text = $p.note
 })
 
-$btnLogs.Add_Click({
-    $dir = Join-Path $env:LOCALAPPDATA 'victory\logs'
-    if (-not (Test-Path $dir)) { Show-Error '还没有日志目录，先启动一次游戏。'; return }
+$script:ui.btnPlay.Add_Click({ Start-Run })
+$script:ui.btnPrep.Add_Click({ Start-Run -Prewarm })
+
+$script:ui.btnLogs.Add_Click({
+    $dir = Join-Path (Get-Root) 'logs'
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
     Start-Process explorer.exe $dir
 })
 
-$btnDlss.Add_Click({
-    if (Test-Dlss) {
-        [System.Windows.MessageBox]::Show("DLSS 文件已经在了：`n$(Join-Path $script:repo 'nvidia-sdk\Streamline\bin\x64')", 'VIC-NV 启动器', 'OK', 'Information') | Out-Null
-        return
+$script:ui.btnBrowse.Add_Click({
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dlg.Description = '选择含 game_scarlett_master.exe 的目录'
+    $dlg.SelectedPath = (Get-GameDir)
+    if ($dlg.ShowDialog() -eq 'OK') {
+        $exe = Join-Path $dlg.SelectedPath 'game_scarlett_master.exe'
+        if (-not (Test-Path $exe)) { Show-Error "这个目录里没有 game_scarlett_master.exe：`n$($dlg.SelectedPath)"; return }
+        Set-Content -LiteralPath (Join-Path (Get-Root) 'game-dir.txt') -Value $dlg.SelectedPath -Encoding ASCII
+        $script:ui.txtGame.Text = $dlg.SelectedPath
     }
-    $cmd = Join-Path $script:repo 'Get-NVIDIA-DLSS.cmd'
-    if (-not (Test-Path $cmd)) { Show-Error "找不到 Get-NVIDIA-DLSS.cmd：`n$($script:repo)"; return }
-    Start-Process cmd.exe -ArgumentList ('/c ""{0}""' -f $cmd) -WorkingDirectory $script:repo
-    $script:taskTarget = Join-Path $script:repo 'nvidia-sdk'
-    Start-TaskBox 'dlss' '下载 DLSS 文件（约 70 MB）' '正在下载…'
-    $prgTask.IsIndeterminate = $true
-    $txtStatus.Text = '正在下载 NVIDIA 的 DLSS 文件。'
 })
 
-$btnFsr.Add_Click({
-    if (Test-Fsr) {
-        [System.Windows.MessageBox]::Show("FSR 3 文件已经在了：`n$(Join-Path $script:repo 'amd-sdk\FidelityFX\bin')", 'VIC-NV 启动器', 'OK', 'Information') | Out-Null
-        return
-    }
-    $cmd = Join-Path $script:repo 'Get-AMD-FSR.cmd'
-    if (-not (Test-Path $cmd)) { Show-Error "找不到 Get-AMD-FSR.cmd：`n$($script:repo)"; return }
-    Start-Process cmd.exe -ArgumentList ('/c ""{0}""' -f $cmd) -WorkingDirectory $script:repo
-    $script:taskTarget = Join-Path $script:repo 'amd-sdk'
-    Start-TaskBox 'fsr' '下载 FSR 3 文件（约 30 MB）' '正在下载…'
-    $prgTask.IsIndeterminate = $true
-    $txtStatus.Text = '正在下载 AMD 的 FSR 3 文件。'
-})
-
-$script:taskKind = ''
-$script:taskProc = $null
-$script:taskLog = ''
-$script:taskTarget = ''
-
-$timer = New-Object System.Windows.Threading.DispatcherTimer
-$timer.Interval = [TimeSpan]::FromMilliseconds(800)
-$timer.Add_Tick({
-    if (-not $script:taskKind) { return }
-    try {
-        if ($script:taskKind -eq 'preload') {
-            if (Test-Path $script:taskLog) {
-                $line = Get-Content $script:taskLog -Tail 200 -ErrorAction SilentlyContinue |
-                        Where-Object { $_ -match '(\d+)\s+of\s+(\d+)' } | Select-Object -Last 1
-                if ($line -and $line -match '(\d+)\s+of\s+(\d+)') {
-                    $done = [int]$Matches[1]; $all = [int]$Matches[2]
-                    $prgTask.Maximum = $all
-                    $prgTask.Value = $done
-                    $txtTaskDetail.Text = ('{0:N0} / {1:N0} 条管线（{2:N0}%）' -f $done, $all, (100 * $done / $all))
-                }
-            }
-            if (-not (Get-Process -Id $script:taskProc.Id -ErrorAction SilentlyContinue)) {
-                $prgTask.Maximum = 100; $prgTask.Value = 100
-                $txtTaskDetail.Text = '完成。之后进游戏不会再现编管线。'
-                $txtStatus.Text = '管线预热完成：' + ('{0:N0} 条' -f $prgTask.Maximum) + '。'
-                $script:taskKind = ''
-                Update-State
-            }
-        } else {
-            $ok = switch ($script:taskKind) {
-                'dlss' { Test-Dlss }
-                'fsr'  { Test-Fsr }
-                default { $false }
-            }
-            if ($ok) {
-                $prgTask.IsIndeterminate = $false
-                $prgTask.Maximum = 100; $prgTask.Value = 100
-                $txtTaskDetail.Text = '完成。'
-                $txtStatus.Text = '下载完成。'
-                $script:taskKind = ''
-                Update-State
-            } elseif ($script:taskTarget -and (Test-Path $script:taskTarget)) {
-                $mb = [math]::Round((Get-ChildItem $script:taskTarget -Recurse -File -ErrorAction SilentlyContinue |
-                      Measure-Object Length -Sum).Sum / 1MB, 1)
-                $txtTaskDetail.Text = ('已下载 {0:N1} MB' -f $mb)
-            }
-        }
-    } catch { }
-})
-$timer.Start()
-
-function Start-TaskBox([string]$kind, [string]$title, [string]$detail) {
-    $script:taskKind = $kind
-    $taskBox.Visibility = 'Visible'
-    $txtTask.Text = $title
-    $prgTask.IsIndeterminate = $false
-    $prgTask.Maximum = 100
-    $prgTask.Value = 0
-    $txtTaskDetail.Text = $detail
-}
-
-$btnPrep.Add_Click({
-    $game = $txtGame.Text.Trim()
-    if (-not (Get-GameExe $game)) { Show-Error '先选一个有效的游戏目录。'; return }
-    $engine = Get-Engine
-    if (-not (Test-Path $engine)) { Show-Error "找不到运行时：`n$engine"; return }
-    $ok = [System.Windows.MessageBox]::Show(
-        "会把标题的 88,000 多条管线全部预建好（约 20-30 分钟，可随时关掉，下次接着跑）。`n`n现在开始吗？",
-        'VIC-NV 启动器', 'YesNo', 'Question')
-    if ($ok -ne 'Yes') { return }
-    $log = Join-Path $env:TEMP 'vicnv-preload.log'
-    if (Test-Path $log) { Remove-Item $log -Force -ErrorAction SilentlyContinue }
-    $script:taskLog = $log
-    $script:taskProc = Start-Process $engine -ArgumentList @('preload', $game) -PassThru `
-        -RedirectStandardOutput $log -RedirectStandardError (Join-Path $env:TEMP 'vicnv-preload.err') `
-        -WindowStyle Hidden
-    Start-TaskBox 'preload' '准备缓存：正在编译管线' '启动中…'
-    $txtStatus.Text = '正在预热管线，进度见右上。期间不要启动游戏。'
-})
-
-$btnPlay.Add_Click({
-    try {
-        $game = $txtGame.Text.Trim()
-        if (-not (Get-GameExe $game)) { Show-Error '这个目录里没找到 game_scarlett_master.exe。'; return }
-        $engine = Get-Engine
-        if (-not (Test-Path $engine)) { Show-Error "找不到运行时：`n$engine"; return }
-        if (-not (Test-Path $script:play)) { Show-Error "找不到启动脚本：`n$($script:play)"; return }
-
-        $s = Read-Settings
-        if ($s.dlss -ne 'off' -and -not (Test-Dlss)) {
-            $yes = [System.Windows.MessageBox]::Show(
-                "这档要 NVIDIA 的 DLSS 文件，现在还没有。`n`n要现在下载吗？（约 70 MB）`n`n不下载就把 DLSS 设成「关」。",
-                'VIC-NV 启动器', 'YesNo', 'Question')
-            if ($yes -eq 'Yes') { $btnDlss.RaiseEvent((New-Object System.Windows.RoutedEventArgs ([System.Windows.Controls.Button]::ClickEvent))) }
+$script:ui.btnRoot.Add_Click({
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dlg.Description = '选择 Larp 文件夹（里面要有 bin\larp.exe）'
+    $dlg.SelectedPath = (Get-Root)
+    if ($dlg.ShowDialog() -eq 'OK') {
+        if (-not (Test-Path (Join-Path $dlg.SelectedPath 'bin\larp.exe'))) {
+            Show-Error "这个目录里没有 bin\larp.exe：`n$($dlg.SelectedPath)"
             return
         }
-
-        Write-VictorySettings
-        $consoleArg = if ($s.console -eq 'series-s') { 'series-s' } else { 'series-x' }
-        $extra = ''
-        if ($script:presetReady -eq '1') { $extra = ' -FrameGenReady' }
-        $arg = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Exe "{1}" -Dlss {2}{3}' -f $script:play, $game, $s.dlss, $extra
-        Start-Process powershell.exe -ArgumentList $arg -WorkingDirectory $script:repo
-        $txtStatus.Text = ('已启动：{0} / {1} / DLSS {2}。游戏内 F1 仍可改。' -f $consoleArg, $s.res, $s.dlss)
-    } catch {
-        Show-Error ('启动失败：' + $_.Exception.Message)
+        $script:cfg.larpRoot = (Resolve-Path $dlg.SelectedPath).Path
+        Save-Cfg
+        $script:ui.txtRoot.Text = $script:cfg.larpRoot
+        $script:ui.txtGame.Text = (Get-GameDir)
+        $script:ui.txtVer.Text = (Get-VersionText)
     }
 })
 
-Save-Cfg
+$script:ui.btnHeap.Add_Click({
+    $v = Read-Form
+    $mb = if ($v.console -eq 'series-s') { 1024 } else { [int]$v.heapMb }
+    $exe = Join-Path (Get-Root) 'bin\larp.exe'
+    if (-not (Test-Path $exe)) { Show-Error '找不到 larp.exe'; return }
+    try {
+        $p = Start-Process -FilePath $exe -ArgumentList @('nv-profile', '--mb', [string]$mb) -Verb RunAs -Wait -PassThru
+        if ($p.ExitCode -eq 0) { $script:ui.txtSub.Text = "显存堆已设为 $mb MiB" }
+        else { $script:ui.txtSub.Text = "显存堆返回 $($p.ExitCode)（可能已经设过）" }
+    } catch { Show-Error '需要管理员权限，或驱动不支持。' }
+})
+
+$timer = New-Object System.Windows.Threading.DispatcherTimer
+$timer.Interval = [TimeSpan]::FromSeconds(1.5)
+$timer.Add_Tick({ Update-Live })
+$timer.Start()
+
+$win.Add_Closing({ Save-Cfg })
+
+# 选中上次的预设
+$sel = $script:ui["pr_$($script:cfg.selected)"]
+if ($sel) { $sel.IsChecked = $true }
+$script:ui.txtNote.Text = (Get-CurrentPreset).note
+Mark-Dirty $false
+
+if ($DemoProgress) {
+    $script:ui.prgBox.Visibility = 'Visible'
+    $script:ui.prg.Value = [double]$DemoProgress
+    $script:ui.txtProgRight.Text = "$DemoProgress%"
+    $script:ui.txtProgLeft.Text = '准备缓存'
+    $script:ui.txtProgSub.Text = '着色器 19,190 / 38,422　管线 74,430 / 76,696　3,715 MB'
+    $script:ui.txtStatus.Text = '准备缓存中 · 跑完会自己退出'
+    $script:ui.txtStatus.Foreground = '#C6FF3D'
+}
+
+if ($AutoRun) {
+    $win.Show()
+    if ($AutoRun -eq 'prep') { Start-Run -Prewarm } elseif ($AutoRun -eq 'play') { Start-Run }
+    $deadline = (Get-Date).AddSeconds([int]$AutoSeconds)
+    while ((Get-Date) -lt $deadline) {
+        $win.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::Background)
+        Start-Sleep -Milliseconds 200
+    }
+}
+
+if ($Shot) {
+    $win.Show()
+    $win.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::ApplicationIdle)
+    Start-Sleep -Milliseconds 700
+    $win.Dispatcher.Invoke([action]{}, [System.Windows.Threading.DispatcherPriority]::ApplicationIdle)
+    $rtb = New-Object System.Windows.Media.Imaging.RenderTargetBitmap ([int]$win.ActualWidth), ([int]$win.ActualHeight), 96, 96, ([System.Windows.Media.PixelFormats]::Pbgra32)
+    $rtb.Render($win)
+    $enc = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
+    $enc.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($rtb))
+    $fs = [IO.File]::Create($Shot); $enc.Save($fs); $fs.Close()
+    $win.Close()
+    exit 0
+}
+
+if ($SelfTest) {
+    "fields=$($script:fields.Count) presets=$($script:presets.Count)"
+    $v = Read-Form
+    Set-LaunchEnv $v
+    foreach ($k in $v.Keys) {
+        $e = $script:fields[$k].env
+        if ($e) {
+            $cur = [Environment]::GetEnvironmentVariable($e)
+            "  {0,-28} {1,-26} -> {2}" -f $e, $v[$k], $(if ($cur) { $cur } else { '(不设置)' })
+        }
+    }
+    "  args: " + ((Build-Args $v) -join ' ')
+    exit 0
+}
+
 [void]$win.ShowDialog()
