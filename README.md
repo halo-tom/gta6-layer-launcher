@@ -137,7 +137,42 @@ RTX 5070 Ti 16 GB + Ultra 7 265K + 32 GB，Series X，4K 输出，DLSS 质量／
 
 ---
 
-## 八、许可
+## 八、安全与校验
+
+这个启动器只是一个 PowerShell 脚本：没有 exe、没有后台服务、没有开机自启、不联网。
+
+- 脚本里没有 `Invoke-WebRequest` / `DownloadString` / socket / 键鼠钩子 / 自启注册表写入，记事本打开就能看
+- 它只做三件事：设 `LARP_*` 环境变量、写 `settings.ini` 的 17 项画质、`Start-Process` 起 `bin\larp.exe`
+- 唯一弹 UAC 的地方是「显存堆」那个按钮
+
+引擎（larp）怎么核对，v1.1.7 Windows NVIDIA 版：
+
+```
+bin\larp.exe
+SHA-256  9B524A50DB27C52013DFACFFC3AE4FE155FF8841A833F7B140D7F31B7F268FE0
+```
+
+和 [官方 Release 说明](https://github.com/gamingwithhomie/larp/releases/tag/v1.1.7) 里写的对得上，才说明没被替换过。源码是 GPL-3.0，可以自己 `cargo build --release` 复现。
+
+实测过的几项：
+
+| 检查 | 结果 |
+|---|---|
+| larp.exe 数字签名 | 无（Rust 自编译的常态） |
+| 同目录的 DLL | 微软 / NVIDIA / AMD 签名，全部 Valid |
+| `bin\shader-replace\*.dxil` | DXBC 容器里的 GPU 着色器字节码，在显卡上跑，不是可执行文件 |
+| 源码里的网络依赖 | 没有 socket / HTTP 客户端 crate |
+| 源码里的注入/钩子 | 没有 `CreateRemoteThread`、`SetWindowsHookEx`、`WriteProcessMemory` |
+| 运行 35 秒的网络 | TCP 外连 0、UDP 0、监听 0 |
+| `mods\` 目录 | 不存在，就不会加载任何第三方 dll/asi |
+
+larp 里确实有 `winhttp` / `ws2_32` 的代码，那是**接管游戏自己的联网调用**，源码注释写明非回环地址直接拒绝——不是它自己往外连。
+
+至于「太流畅」：4K 输出 + DLSS + 2X 插帧 + 预先编译好的 8 万多条管线，叠出来就是这个效果，不是它偷偷做了什么。
+
+---
+
+## 九、许可
 
 - **larp**：GPL-3.0，[源码](https://github.com/gamingwithhomie/larp)。本启动器只是调用它的 `bin\larp.exe`，没有修改、没有打包它的代码。
 - **本启动器**：MIT。
