@@ -278,17 +278,21 @@ $xaml = @'
       <Setter Property="ItemContainerStyle">
         <Setter.Value>
           <Style TargetType="ComboBoxItem">
-            <Setter Property="Foreground" Value="#C8CDD6"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
             <Setter Property="Padding" Value="11,6"/>
             <Setter Property="Template">
               <Setter.Value>
                 <ControlTemplate TargetType="ComboBoxItem">
                   <Border x:Name="b" Background="Transparent" Padding="{TemplateBinding Padding}">
-                    <ContentPresenter/>
+                    <TextBlock Text="{Binding}" Foreground="{TemplateBinding Foreground}" FontSize="13"/>
                   </Border>
                   <ControlTemplate.Triggers>
-                    <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="b" Property="Background" Value="#232833"/></Trigger>
-                    <Trigger Property="IsSelected" Value="True"><Setter Property="Foreground" Value="#FFB25E"/></Trigger>
+                    <Trigger Property="IsHighlighted" Value="True">
+                      <Setter TargetName="b" Property="Background" Value="#232833"/>
+                    </Trigger>
+                    <Trigger Property="IsSelected" Value="True">
+                      <Setter Property="Foreground" Value="#C6FF3D"/>
+                    </Trigger>
                   </ControlTemplate.Triggers>
                 </ControlTemplate>
               </Setter.Value>
@@ -307,8 +311,9 @@ $xaml = @'
                     <Border x:Name="b" Background="#121419" BorderBrush="#22262E" BorderThickness="1" CornerRadius="7" Padding="11,0">
                       <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <ContentPresenter Grid.Column="0" Content="{Binding SelectionBoxItem, RelativeSource={RelativeSource AncestorType=ComboBox}}" VerticalAlignment="Center"/>
-                        <Path Grid.Column="1" Data="M0,0 L4,4 L8,0" Stroke="#7A8290" StrokeThickness="1.4"
+                        <TextBlock Grid.Column="0" Text="{Binding SelectionBoxItem, RelativeSource={RelativeSource AncestorType=ComboBox}}"
+                                   Foreground="#FFFFFF" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        <Path Grid.Column="1" Data="M0,0 L4,4 L8,0" Stroke="#9AA1AD" StrokeThickness="1.4"
                               VerticalAlignment="Center" Margin="8,1,0,0"/>
                       </Grid>
                     </Border>
@@ -380,12 +385,12 @@ $xaml = @'
 
     <Style x:Key="Sec" TargetType="TextBlock">
       <Setter Property="FontSize" Value="11"/>
-      <Setter Property="Foreground" Value="#6E7480"/>
+      <Setter Property="Foreground" Value="#8B93A0"/>
       <Setter Property="Margin" Value="2,14,0,8"/>
     </Style>
     <Style x:Key="Lbl" TargetType="TextBlock">
       <Setter Property="FontSize" Value="11"/>
-      <Setter Property="Foreground" Value="#8E94A0"/>
+      <Setter Property="Foreground" Value="#A6ADBA"/>
       <Setter Property="Margin" Value="1,0,0,5"/>
     </Style>
   </Window.Resources>
