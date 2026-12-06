@@ -6,6 +6,8 @@
 一个 Windows 小工具，用来启动 **larp**（Xbox Series 兼容层）跑你自己合法拥有的转储。
 **不含、不下载、不破解任何游戏内容。**
 
+**下载**：[Releases](https://github.com/halo-tom/gta6-layer-launcher/releases/latest) 里的 `VIC-NV-larp-v1.0.zip`（约 250 KB，不含引擎）。
+
 larp 有 30 多个环境变量和一百多项 `settings.ini` 开关，散在文档和菜单里。这个启动器把它们收进一个界面，给几套实测过的预设，并且把「准备缓存」做成带进度条的按钮。
 
 ---
