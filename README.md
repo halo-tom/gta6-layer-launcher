@@ -6,7 +6,7 @@
 一个 Windows 小工具，用来启动 **larp**（Xbox Series 兼容层）跑你自己合法拥有的转储。
 **不含、不下载、不破解任何游戏内容。**
 
-**下载**：[Releases](https://github.com/halo-tom/gta6-layer-launcher/releases/latest) 里的 `VIC-NV-larp-*.zip`（约 250 KB，不含引擎）。
+**下载**：[Releases](https://github.com/halo-tom/gta6-layer-launcher/releases/latest) 里的 `VIC-NV-larp-*.zip`（约 128 MB，**已经包含 larp v1.2.3 引擎**，解压即用）。
 
 larp 有 30 多个环境变量和一百多项 `settings.ini` 开关，散在文档和菜单里。这个启动器把它们收进一个界面，给几套实测过的预设，并且把「准备缓存」做成带进度条的按钮。
 
@@ -14,9 +14,9 @@ larp 有 30 多个环境变量和一百多项 `settings.ini` 开关，散在文�
 
 ## 一、三步用起来
 
-1. **先下 larp**：到 [larp 的 Release](https://github.com/gamingwithhomie/larp/releases) 下最新的 `windows-nvidia-FULL.zip`（写这份时是 v1.1.11，约 126 MB；AMD 显卡下 `-amd` 那版），解压，得到 `Larp\` 文件夹。
-2. **把本压缩包解压到 `Larp\` 旁边**（推荐，启动器会自己找到），或者任意位置。
-3. 双击 **`launcher.cmd`**。第一次会问两件事：Larp 文件夹（里面有 `bin\larp.exe`）、游戏目录（里面有 `game_scarlett_master.exe`）。之后就记住了。
+1. **整个压缩包解压**到任意目录。里面已经有 `VIC-NV\`（启动器）和 `VIC-NV\Larp\`（引擎 v1.2.3），不用另外下载。
+2. 双击 **`launcher.cmd`**。第一次只会问**游戏目录**（里面有 `game_scarlett_master.exe`），选完就记住了。
+3. 以后想升级引擎，下官方的 `windows-nvidia-UPDATE.zip` 解压进 `Larp\` 覆盖就行，存档和缓存都在。
 
 启动器找引擎的顺序：上次记的路径 → `.\Larp` → `..\Larp` → `..\larp-pkg\Larp` → 弹窗让你选。
 
@@ -151,11 +151,11 @@ RTX 5070 Ti 16 GB + Ultra 7 265K + 32 GB，Series X，4K 输出，DLSS 质量／
 - 它只做三件事：设 `LARP_*` 环境变量、写 `settings.ini` 的 17 项画质、`Start-Process` 起 `bin\larp.exe`
 - 唯一弹 UAC 的地方是「显存堆」那个按钮
 
-引擎（larp）怎么核对：**以官方 Release 页面写的 `bin\larp.exe` SHA-256 为准**，对得上才说明没被替换过。写这份时核对的是 v1.1.11：
+引擎（larp）怎么核对：**以官方 Release 页面写的 `bin\larp.exe` SHA-256 为准**，对得上才说明没被替换过。包里的引擎是 v1.2.3（main @ eb85fe3）：
 
 ```
 bin\larp.exe
-SHA-256  F0330FEA0E6A19F5D7A4A47BD44BD1F165674FACE3D86D352C1115620F8E79EE
+SHA-256  7F8B3A5D0E84D1D990CDD184BA95FFA207A73FFE53C0CFC7F81663567C301607
 ```
 
 源码是 GPL-3.0，可以自己 `cargo build --release` 复现。
